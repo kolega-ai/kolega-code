@@ -6,6 +6,24 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+## 0.59.0 - 2026-11-29
+
+### Added
+
+- **Token-level RL trace capture for OpenAI-compatible endpoints.** Extensions
+  returning `llm_trace_sink` and `LLMClient(..., trace_sink=...)` callers now
+  capture structured `TokenTraceRecord` trajectories (prompt/sampled token IDs,
+  logprobs, stop reasons, and cache hits) on `openai_chat` custom endpoints and
+  the built-in `llama` provider, with `trace_logprobs` and `trace_extra_body`
+  overrides for vLLM and SGLang backends.
+
+### Changed
+
+- **Shared `TokenTraceRecord` base and `llama` defaults.** Exported
+  `TokenTraceRecord` from `kolega_code` (with `TinkerTraceRecord` as a
+  subclass), enabled automatic reasoning replay for uncatalogued `llama`
+  models, and defaulted `llama` API keys to `"local"` when omitted.
+
 ## 0.58.0 - 2026-11-27
 
 ### Added
