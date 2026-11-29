@@ -58,6 +58,8 @@ lowercase slug:
 | `temperature` | Sampling temperature sent with each request (0–2; keep ≤ 1 for `anthropic`; ignored by `openai_responses`) | 1.0 |
 | `supports_vision` | Whether models accept images | false |
 | `reasoning_replay` | See [Reasoning replay](#reasoning-replay) | `auto` |
+| `trace_logprobs` | Include `logprobs=True` when a `trace_sink` is active (`openai_chat`) | `true` |
+| `trace_extra_body` | Override `extra_body` merged when a `trace_sink` is active (`openai_chat`); `{}` disables it | `{"return_token_ids": true}` |
 | `thinking` | See [Thinking](#thinking) | none |
 | `models` | Per-model overrides of the fields above (including `thinking`) | none |
 
@@ -125,6 +127,38 @@ default**: reasoning is echoed in whichever field the server emitted it in
 `openai_responses` and `anthropic` endpoints do not replay reasoning (their
 continuity mechanisms are provider-specific and are not implemented by generic
 servers).
+
+## Token-level RL trace capture
+
+When an extension (`--extension MODULE:FACTORY` returning `llm_trace_sink`) or
+Python caller (`LLMClient(..., trace_sink=...)`) attaches a trace sink to an
+`openai_chat` custom endpoint (or the built-in `llama` provider), Kolega Code
+opts into token-ID and logprob capture and emits one `TokenTraceRecord` per LLM
+call. When no trace sink is attached, request payloads and response parsing are
+unchanged.
+
+By default, active trace capture sends `logprobs=True` and
+`extra_body={"return_token_ids": true}` (vLLM streaming and non-streaming, and
+SGLang non-streaming). For backends that use different flags — for example
+SGLang's streaming `sglext` token-ID fields — override `trace_extra_body` on the
+endpoint:
+
+```json
+"custom_endpoints": {
+  "sglang": {
+    "api_style": "openai_chat",
+    "base_url": "http://localhost:30000/v1",
+    "trace_extra_body": {
+      "return_input_ids_in_sglext": true,
+      "return_output_ids_in_sglext": true
+    }
+  }
+}
+```
+
+Set `"trace_extra_body": {}` if the server enables token IDs via launch flags or
+does not accept extra request fields, and `"trace_logprobs": false` to omit
+`logprobs=True`.
 
 ## Configuring
 

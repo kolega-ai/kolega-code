@@ -237,6 +237,10 @@ def _coerce_custom_endpoints(raw: object) -> dict[str, dict]:
         replay = cleaned.get("reasoning_replay")
         if replay not in REASONING_REPLAY_VALUES:
             cleaned["reasoning_replay"] = "auto"
+        if "trace_logprobs" in cleaned and not isinstance(cleaned["trace_logprobs"], bool):
+            cleaned.pop("trace_logprobs", None)
+        if "trace_extra_body" in cleaned and not isinstance(cleaned["trace_extra_body"], dict):
+            cleaned.pop("trace_extra_body", None)
         models = entry.get("models")
         if isinstance(models, dict):
             cleaned["models"] = {

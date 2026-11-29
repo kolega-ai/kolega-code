@@ -10,11 +10,12 @@ load whenever the ``[tinker]`` extra is installed.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+
+from .token_trace import TokenTraceRecord
 
 
 @dataclass(frozen=True)
-class TinkerTraceRecord:
+class TinkerTraceRecord(TokenTraceRecord):
     """Structured record of one native Tinker sample, for on-policy RL.
 
     Emitted only when a trace sink is attached; the record carries everything
@@ -23,15 +24,4 @@ class TinkerTraceRecord:
     reason, prefix-cache usage, and the model/checkpoint identity.
     """
 
-    model: str
-    base_model: str
-    request_role: Optional[Dict[str, Any]]
-    prompt_tokens: List[int]
-    sampled_tokens: List[int]
-    sampled_text: str
-    logprobs: List[Optional[float]]
-    stop_reason: str
-    termination: str
-    cache_hit_tokens: int
-    temperature: Optional[float]
-    max_tokens: Optional[int]
+    provider: str = "tinker"

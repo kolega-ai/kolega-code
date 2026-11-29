@@ -41,9 +41,10 @@ from .llm.client import LLMClient
 from .llm.instrumented_client import InstrumentedLLMClient
 from .llm.ledger import LlmCallOrigin, current_llm_call_origin, helper_origin, llm_call_origin
 
-# From the dependency-free leaf module: importing .llm.providers.tinker itself
+# From dependency-free leaf modules: importing .llm.providers.tinker itself
 # loads the optional native stack (tinker-cookbook -> torch) when installed.
 from .llm.providers.tinker_trace import TinkerTraceRecord
+from .llm.providers.token_trace import TokenTraceRecord
 from .llm.models import (
     ImageBlock,
     Message,
@@ -129,6 +130,7 @@ __all__ = [
     "helper_origin",
     "llm_call_origin",
     "TinkerTraceRecord",
+    "TokenTraceRecord",
     "ImageBlock",
     "Message",
     "MessageHistory",

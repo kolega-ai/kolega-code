@@ -103,6 +103,8 @@ class LLMClient:
         model: Optional[str] = None,
         usage_ledger: Optional[UsageLedger] = None,
         trace_sink: Optional[Any] = None,
+        trace_logprobs: bool = True,
+        trace_extra_body: Optional[Mapping[str, Any]] = None,
         context_window_tokens: Optional[int] = None,
         max_output_tokens: Optional[int] = None,
         base_url: Optional[str] = None,
@@ -121,9 +123,13 @@ class LLMClient:
         # a request whose counted input exceeds context_window_tokens - output.
         self._context_window_tokens = context_window_tokens
         self._max_output_tokens = max_output_tokens
-        # Optional structured trace sink for the native Tinker provider (the
-        # on-policy RL trajectory record). Ignored by every other provider.
+        # Optional structured trace sink (Tinker native sampling and local/custom
+        # OpenAI-compatible Chat Completions endpoints). Ignored elsewhere.
         self._trace_sink = trace_sink
+        self._trace_logprobs = trace_logprobs
+        self._trace_extra_body: Optional[Dict[str, Any]] = (
+            dict(trace_extra_body) if trace_extra_body is not None else None
+        )
         # Process-wide usage accounting; every invocation on this client settles
         # into it exactly once (see kolega_code/llm/ledger.py). None disables it.
         self._usage_ledger = usage_ledger
@@ -217,9 +223,13 @@ class LLMClient:
                     raise ValueError(f"Custom endpoint provider {provider} requires base_url and api_style.")
                 if headers and api_style != "openai_chat":
                     raise ValueError(f"default_headers are only supported for Chat Completions providers ({provider}).")
-                header_kwargs: Dict[str, Any] = {"default_headers": headers} if headers else {}
+                extra_kwargs: Dict[str, Any] = {"default_headers": headers} if headers else {}
                 if api_style == "openai_chat":
                     from .providers.openai import OpenAIProvider as CustomProviderClass
+
+                    extra_kwargs["trace_sink"] = self._trace_sink
+                    extra_kwargs["trace_logprobs"] = self._trace_logprobs
+                    extra_kwargs["trace_extra_body"] = self._trace_extra_body
                 elif api_style == "openai_responses":
                     from .providers.openai_responses import OpenAIResponsesProvider as CustomProviderClass
                 elif api_style == "anthropic":
@@ -235,7 +245,7 @@ class LLMClient:
                     tokens_per_minute=tokens_per_minute,
                     base_url=base_url,
                     provider_name=provider.lower(),
-                    **header_kwargs,
+                    **extra_kwargs,
                 )
 
             if headers and provider.lower() not in _CHAT_COMPLETIONS_PROVIDERS:
@@ -309,11 +319,15 @@ class LLMClient:
                 provider_kwargs["provider_name"] = provider.lower()
             if provider.lower() == "tinker":
                 provider_kwargs["trace_sink"] = self._trace_sink
+            elif provider.lower() == "llama":
+                provider_kwargs["trace_sink"] = self._trace_sink
+                provider_kwargs["trace_logprobs"] = self._trace_logprobs
+                provider_kwargs["trace_extra_body"] = self._trace_extra_body
             if headers:
                 provider_kwargs["default_headers"] = headers
 
             return provider_class(
-                api_key=self._api_key,
+                api_key=(self._api_key or "local") if provider.lower() == "llama" else self._api_key,
                 max_retries=max_retries,
                 requests_per_minute=requests_per_minute,
                 tokens_per_minute=tokens_per_minute,

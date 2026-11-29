@@ -26,7 +26,9 @@ import kolega_code
 
 heavy = [name for name in ("torch", "tinker", "tinker_cookbook") if name in sys.modules]
 assert not heavy, f"import kolega_code eagerly loaded: {heavy}"
+assert kolega_code.TokenTraceRecord is not None
 assert kolega_code.TinkerTraceRecord is not None
+assert issubclass(kolega_code.TinkerTraceRecord, kolega_code.TokenTraceRecord)
 """
 
 #: The HTML extraction stack (trafilatura plus its htmldate/dateparser/courlan

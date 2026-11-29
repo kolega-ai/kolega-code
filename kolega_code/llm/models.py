@@ -15,7 +15,7 @@ from kolega_code.utils.images import ascii_thumbnail_from_base64
 from .specs.accessors import _provider_value
 from .specs.thinking import reasoning_replay_field
 from .tool_execution_ids import ToolExecutionIdRegistry, new_tool_execution_id
-from .accounting import UsageObservation
+from .accounting import UsageObservation, read_wire
 from .usage import NormalizedUsage, anthropic_usage_metadata, google_usage_metadata, read_detail_int
 
 
@@ -1468,7 +1468,13 @@ class Message:
 
         return {"role": self.role, "content": content}
 
-    def to_openai(self, provider: Optional[str] = None, model: Optional[str] = None) -> Dict[str, Any]:
+    def to_openai(
+        self,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        *,
+        default_reasoning_replay: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Converts the Message instance to an OpenAI-compatible dictionary format.
 
@@ -1497,6 +1503,8 @@ class Message:
             and _provider_value(source_provider) == _provider_value(provider)
         ):
             reasoning_field = reasoning_replay_field(provider, model)
+            if reasoning_field is None and default_reasoning_replay is not None:
+                reasoning_field = default_reasoning_replay
         if reasoning_field == "auto":
             # Custom endpoints default to "auto": echo reasoning back in the field
             # the source server emitted it in, falling back to "reasoning".
@@ -1674,7 +1682,7 @@ class Message:
         # OpenAI-compatible reasoning models (including Fireworks via Chat
         # Completions) may return reasoning separately from answer text. Ollama
         # Cloud uses the OpenAI-compatible non-standard "reasoning" field.
-        reasoning_content = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None)
+        reasoning_content = read_wire(message, "reasoning_content") or read_wire(message, "reasoning")
         if reasoning_content:
             content_blocks.append(ThinkingBlock(thinking=reasoning_content))
 
@@ -2003,7 +2011,13 @@ class MessageHistory(list):
     def to_anthropic(self) -> list:
         return [m.to_anthropic() for m in self]
 
-    def to_openai(self, provider: Optional[str] = None, model: Optional[str] = None) -> list:
+    def to_openai(
+        self,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        *,
+        default_reasoning_replay: Optional[str] = None,
+    ) -> list:
         processed_messages = []
         # A provider tool-call ID need not be globally unique (native Tinker
         # emits call_0 in each response). Track their execution identities
@@ -2051,7 +2065,9 @@ class MessageHistory(list):
         for index, message in enumerate(messages):
             # No list content: pass through
             if not isinstance(message.content, list):
-                processed_messages.append(message.to_openai(provider, model))
+                processed_messages.append(
+                    message.to_openai(provider, model, default_reasoning_replay=default_reasoning_replay)
+                )
                 continue
 
             # Partition ToolResult blocks so they become separate 'tool' messages
@@ -2071,7 +2087,9 @@ class MessageHistory(list):
                     tool_calls=message.tool_calls,
                     usage_metadata=message.usage_metadata,
                 )
-                temp_payload = temp_message.to_openai(provider, model)
+                temp_payload = temp_message.to_openai(
+                    provider, model, default_reasoning_replay=default_reasoning_replay
+                )
 
                 # Avoid emitting empty assistant/user messages with neither content nor tool_calls
                 if payload_has_content(temp_payload) or temp_payload.get("tool_calls"):
@@ -2105,7 +2123,7 @@ class MessageHistory(list):
                     continue
 
                 # No ToolResult in this message. If it has tool_calls, ensure immediate tool responses.
-                temp_payload = message.to_openai(provider, model)
+                temp_payload = message.to_openai(provider, model, default_reasoning_replay=default_reasoning_replay)
                 if payload_has_content(temp_payload) or temp_payload.get("tool_calls"):
                     processed_messages.append(temp_payload)
 

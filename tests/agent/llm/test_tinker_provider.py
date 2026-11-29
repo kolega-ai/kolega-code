@@ -482,6 +482,10 @@ async def test_trace_sink_receives_full_record(monkeypatch: pytest.MonkeyPatch) 
 
     assert len(records) == 1
     record = records[0]
+    from kolega_code import TokenTraceRecord
+
+    assert isinstance(record, TokenTraceRecord)
+    assert record.provider == "tinker"
     assert record.model == MODEL
     assert record.base_model == MODEL
     assert record.request_role == {"kind": "helper", "helper": "unit_test"}
