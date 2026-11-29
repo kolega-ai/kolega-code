@@ -163,8 +163,9 @@ volatile-context turn, or prompt-submit hook. Preconditions and caveats:
 `llm_trace_sink` is an optional callable forwarded to every LLM client created
 from the bound agent's context — the top-level loop, helpers, and sub-agents
 that inherit the context, exactly like the usage ledger. Providers that emit
-structured trace records (today: the native Tinker provider's
-`TinkerTraceRecord`) pass each record to the sink; other providers ignore it.
+structured token-level trace records (`TokenTraceRecord` on `custom:*`
+`openai_chat` and `llama` endpoints, and its subclass `TinkerTraceRecord` on
+native Tinker) pass each record to the sink; other providers ignore it.
 Records carry their own attribution (`request_role`, from
 `llm_call_origin`), so one sink separates top-level, sub-agent, and named
 helper calls without extra plumbing.

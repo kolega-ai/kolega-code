@@ -1,4 +1,4 @@
-from typing import Any, AsyncContextManager, Dict, List, Mapping, Optional
+from typing import Any, AsyncContextManager, Callable, Dict, List, Mapping, Optional
 from weakref import WeakKeyDictionary
 import asyncio
 import json
@@ -10,6 +10,7 @@ import uuid
 from openai import AsyncOpenAI
 
 from .. import cloudflare_workers_ai
+from ..ledger import LlmCallOrigin, current_llm_call_origin
 from ..models import (
     ImageBlock,
     Message,
@@ -23,7 +24,14 @@ from ..models import (
     ToolResult,
     WebSearchCallBlock,
 )
-from ..specs import MODEL_SPECS, build_thinking_request_params, deepseek_output_token_cap, is_deepseek_model
+from ..specs import (
+    MODEL_SPECS,
+    build_thinking_request_params,
+    deepseek_output_token_cap,
+    get_model_specs,
+    is_deepseek_model,
+)
+from ..specs.custom_endpoints import is_custom_provider
 from ..timeouts import streaming_timeout
 from ..tool_execution_ids import ToolExecutionIdRegistry
 from ..accounting import UsageObservation, publish_observation, read_wire
@@ -31,6 +39,7 @@ from ..usage import attach_normalized_usage, observation_from_metadata, read_det
 from ._token_encoding import estimate_image_tokens, get_counting_encoding
 from .base import BaseLLMProvider
 from .models import GenerationParams, TokenCount
+from .token_trace import TokenTraceRecord
 
 # tiktoken caches Encoding objects in a module-level registry after the first
 # (BPE-table-loading) call, but we also hold our own reference so the hot
@@ -53,6 +62,10 @@ VERCEL_AI_GATEWAY_PROVIDER = "vercel_ai_gateway"
 # Workers AI silently caps a request without an explicit output limit at 256
 # tokens, so uncatalogued models still get a usable cap.
 CLOUDFLARE_FALLBACK_MAX_TOKENS = 8192
+
+DEFAULT_TRACE_EXTRA_BODY: Dict[str, Any] = {"return_token_ids": True}
+
+logger = logging.getLogger(__name__)
 
 
 def _get_encoding():
@@ -158,6 +171,92 @@ def _usage_metadata(usage: Any) -> dict[str, Any]:
     return result
 
 
+def _int_token_list(value: Any) -> Optional[List[int]]:
+    if not isinstance(value, (list, tuple)):
+        return None
+    if not all(type(item) is int for item in value):
+        return None
+    return list(value)
+
+
+def _extract_sglext_output_ids(sglext: Any) -> Optional[List[int]]:
+    if sglext is None:
+        return None
+    raw_output = read_wire(sglext, "output_ids")
+    if isinstance(raw_output, (list, tuple)):
+        # SGLang SglExt.output_ids is nested per choice (list[list[int]]).
+        if raw_output and isinstance(raw_output[0], (list, tuple)):
+            return _int_token_list(raw_output[0])
+        return _int_token_list(raw_output)
+    return _int_token_list(read_wire(sglext, "completion_token_ids"))
+
+
+def _extract_prompt_token_ids(container: Any, choice: Any = None) -> Optional[List[int]]:
+    prompt_ids = _int_token_list(read_wire(container, "prompt_token_ids"))
+    if prompt_ids is not None:
+        return prompt_ids
+    if choice is not None:
+        prompt_ids = _int_token_list(read_wire(choice, "prompt_token_ids"))
+        if prompt_ids is not None:
+            return prompt_ids
+    sglext = read_wire(container, "sglext")
+    if sglext is not None:
+        prompt_ids = _int_token_list(read_wire(sglext, "input_ids"))
+        if prompt_ids is not None:
+            return prompt_ids
+        return _int_token_list(read_wire(sglext, "prompt_token_ids"))
+    return None
+
+
+def _extract_choice_logprobs(choice: Any) -> tuple[List[Optional[float]], List[str], List[int]]:
+    logprobs_obj = read_wire(choice, "logprobs")
+    entries = read_wire(logprobs_obj, "content") if logprobs_obj is not None else None
+    if not isinstance(entries, (list, tuple)):
+        return [], [], []
+    logprobs: List[Optional[float]] = []
+    texts: List[str] = []
+    fallback_ids: List[int] = []
+    for entry in entries:
+        raw_lp = read_wire(entry, "logprob")
+        if isinstance(raw_lp, (int, float)) and not isinstance(raw_lp, bool):
+            logprobs.append(float(raw_lp))
+        else:
+            logprobs.append(None)
+        token_text = read_wire(entry, "token")
+        if isinstance(token_text, str):
+            texts.append(token_text)
+        token_id = read_wire(entry, "token_id")
+        if type(token_id) is int:
+            fallback_ids.append(token_id)
+    return logprobs, texts, fallback_ids
+
+
+def _extract_non_stream_sampled_tokens(response: Any, choice: Any, fallback_ids: List[int]) -> List[int]:
+    for candidate in (
+        _int_token_list(read_wire(choice, "token_ids")),
+        _int_token_list(read_wire(choice, "response_token_ids")),
+        _extract_sglext_output_ids(read_wire(response, "sglext")),
+    ):
+        if candidate is not None:
+            return candidate
+    return list(fallback_ids)
+
+
+def _emit_trace_record(sink: Callable[[TokenTraceRecord], None], record: TokenTraceRecord) -> None:
+    if record.sampled_tokens and record.logprobs and len(record.sampled_tokens) != len(record.logprobs):
+        logger.warning(
+            "OpenAI trace record length mismatch: sampled_tokens=%d logprobs=%d (provider=%s model=%s)",
+            len(record.sampled_tokens),
+            len(record.logprobs),
+            record.provider,
+            record.model,
+        )
+    try:
+        sink(record)
+    except Exception:  # noqa: BLE001 - a sink failure must never break the loop
+        logger.warning("openai trace sink raised", exc_info=True)
+
+
 class OpenAIStreamWrapper:
     def __init__(
         self,
@@ -165,6 +264,9 @@ class OpenAIStreamWrapper:
         requested_include_usage: bool = False,
         provider_name: str = "openai",
         model: Optional[str] = None,
+        trace_sink: Optional[Callable[[TokenTraceRecord], None]] = None,
+        trace_temperature: Optional[float] = None,
+        trace_max_tokens: Optional[int] = None,
     ):
         self.openai_stream = openai_stream
         self.model = model
@@ -194,6 +296,19 @@ class OpenAIStreamWrapper:
         self._usage_complete = False
         self._wire_finished = False
 
+        self._trace_sink = trace_sink
+        self._trace_temperature = trace_temperature
+        self._trace_max_tokens = trace_max_tokens
+        self._trace_origin: Optional[LlmCallOrigin] = None
+        self._trace_emitted = False
+        self._resolved_model: Optional[str] = None
+        self._trace_prompt_tokens: Optional[List[int]] = None
+        self._trace_sampled_tokens: List[int] = []
+        self._trace_final_sampled_tokens: Optional[List[int]] = None
+        self._trace_logprobs: List[Optional[float]] = []
+        self._trace_token_text_parts: List[str] = []
+        self._trace_logprob_token_ids: List[int] = []
+
     @property
     def final_content(self) -> str:
         return "".join(self._content_parts)
@@ -202,7 +317,74 @@ class OpenAIStreamWrapper:
     def final_reasoning_content(self) -> str:
         return "".join(self._reasoning_parts)
 
+    def _capture_trace_chunk(self, chunk: Any, choice0: Any) -> None:
+        if self._trace_prompt_tokens is None:
+            prompt_ids = _extract_prompt_token_ids(chunk, choice0)
+            if prompt_ids is not None:
+                self._trace_prompt_tokens = prompt_ids
+
+        sglext_output = _extract_sglext_output_ids(read_wire(chunk, "sglext"))
+        if sglext_output is not None:
+            self._trace_final_sampled_tokens = sglext_output
+
+        if choice0 is None:
+            return
+
+        # vLLM streams per-chunk delta token_ids on every output chunk (including empty-delta chunks).
+        delta_token_ids = _int_token_list(read_wire(choice0, "token_ids"))
+        if delta_token_ids:
+            self._trace_sampled_tokens.extend(delta_token_ids)
+
+        full_response_ids = _int_token_list(read_wire(choice0, "response_token_ids"))
+        if full_response_ids is not None:
+            self._trace_final_sampled_tokens = full_response_ids
+
+        chunk_logprobs, chunk_texts, chunk_fallback_ids = _extract_choice_logprobs(choice0)
+        if chunk_logprobs:
+            self._trace_logprobs.extend(chunk_logprobs)
+        if chunk_texts:
+            self._trace_token_text_parts.extend(chunk_texts)
+        if chunk_fallback_ids:
+            self._trace_logprob_token_ids.extend(chunk_fallback_ids)
+
+    def _emit_trace(self) -> None:
+        if self._trace_sink is None or self._trace_emitted:
+            return
+        self._trace_emitted = True
+        origin = current_llm_call_origin() or self._trace_origin
+        if self._trace_final_sampled_tokens is not None:
+            sampled_tokens = list(self._trace_final_sampled_tokens)
+        elif self._trace_sampled_tokens:
+            sampled_tokens = list(self._trace_sampled_tokens)
+        else:
+            sampled_tokens = list(self._trace_logprob_token_ids)
+        sampled_text = (
+            "".join(self._trace_token_text_parts)
+            if self._trace_token_text_parts
+            else (self.final_reasoning_content + self.final_content)
+        )
+        requested_model = self.model or ""
+        raw_stop = str(self.stop_reason or "")
+        record = TokenTraceRecord(
+            model=requested_model,
+            base_model=self._resolved_model or requested_model,
+            request_role=origin.to_payload() if origin is not None else None,
+            prompt_tokens=list(self._trace_prompt_tokens) if self._trace_prompt_tokens is not None else [],
+            sampled_tokens=sampled_tokens,
+            sampled_text=sampled_text,
+            logprobs=list(self._trace_logprobs),
+            stop_reason=raw_stop,
+            termination=raw_stop,
+            cache_hit_tokens=int((self.usage_data or {}).get("cache_read_input_tokens") or 0),
+            temperature=self._trace_temperature,
+            max_tokens=self._trace_max_tokens,
+            provider=self.provider_name,
+        )
+        _emit_trace_record(self._trace_sink, record)
+
     async def __aenter__(self):
+        if self._trace_sink is not None:
+            self._trace_origin = current_llm_call_origin()
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -232,12 +414,14 @@ class OpenAIStreamWrapper:
 
         try:
             chunk = await self.openai_stream.__anext__()
+            chunk_model = getattr(chunk, "model", None)
+            if isinstance(chunk_model, str) and chunk_model:
+                self._resolved_model = chunk_model
             usage = getattr(chunk, "usage", None)
             if usage is not None:
                 incoming = _usage_metadata(usage)
-                resolved = getattr(chunk, "model", None)
-                if isinstance(resolved, str):
-                    incoming["resolved_model"] = resolved
+                if isinstance(chunk_model, str):
+                    incoming["resolved_model"] = chunk_model
                 choices = getattr(chunk, "choices", None)
                 final = not choices or any(getattr(choice, "finish_reason", None) is not None for choice in choices)
                 if self.provider_name == "cloudflare_workers_ai" and not (not choices or final and self._wire_finished):
@@ -253,15 +437,19 @@ class OpenAIStreamWrapper:
                 self.usage_data = incoming
                 self._wire_finished = self._wire_finished or final
 
+            choice0 = chunk.choices[0] if (hasattr(chunk, "choices") and chunk.choices) else None
+            # Capture trace tokens/logprobs before early-returning on empty deltas.
+            if self._trace_sink is not None:
+                self._capture_trace_chunk(chunk, choice0)
+
             # A reasoning→answer transition delta can carry both fields; each becomes a chunk.
             chunks: List[MessageChunk] = []
             # Some providers emit usage-only events with no choices; guard accesses
-            if hasattr(chunk, "choices") and chunk.choices:
-                choice0 = chunk.choices[0]
+            if choice0 is not None:
                 delta = getattr(choice0, "delta", None)
                 if delta is not None:
-                    reasoning_content = getattr(delta, "reasoning_content", None)
-                    reasoning = getattr(delta, "reasoning", None)
+                    reasoning_content = read_wire(delta, "reasoning_content")
+                    reasoning = read_wire(delta, "reasoning")
                     if reasoning_content:
                         self._reasoning_field = "reasoning_content"
                     elif reasoning:
@@ -291,7 +479,9 @@ class OpenAIStreamWrapper:
                                 self._tool_call_arg_parts[index].append(fragment)
 
                 # Capture stop reason if present
-                self.stop_reason = getattr(choice0, "finish_reason", self.stop_reason)
+                finish_reason = getattr(choice0, "finish_reason", None)
+                if finish_reason is not None:
+                    self.stop_reason = finish_reason
 
             if not chunks:
                 return MessageChunk(type="ignore", text="")
@@ -301,6 +491,7 @@ class OpenAIStreamWrapper:
         except StopAsyncIteration:
             if self.provider_name != "cloudflare_workers_ai":
                 self._usage_complete = True
+            self._emit_trace()
             raise
         except Exception as error:
             # The SDK closes in finally, which can replace its read error or cancellation.
@@ -353,11 +544,15 @@ class OpenAIStreamWrapper:
                     "OpenAIStreamWrapper: no usage metadata captured from streaming response; billing may be skipped"
                 )
 
+        self._emit_trace()
         return attach_normalized_usage(message, self.provider_name, self.model, complete=self._usage_complete)
 
 
 class OpenAIProvider(BaseLLMProvider):
     models_max_completion_tokens = ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.2"]
+    trace_sink: Optional[Callable[[TokenTraceRecord], None]] = None
+    _trace_logprobs: bool = True
+    _trace_extra_body: Dict[str, Any] = DEFAULT_TRACE_EXTRA_BODY
 
     def __init__(
         self,
@@ -368,11 +563,19 @@ class OpenAIProvider(BaseLLMProvider):
         base_url: Optional[str] = None,
         provider_name: str = "openai",
         default_headers: Optional[Mapping[str, str]] = None,
+        trace_sink: Optional[Callable[[TokenTraceRecord], None]] = None,
+        trace_logprobs: bool = True,
+        trace_extra_body: Optional[Mapping[str, Any]] = None,
     ):
         super().__init__(api_key, max_retries, requests_per_minute, tokens_per_minute, base_url)
         # OpenAI-compatible providers (xai, together, fireworks, dashscope, ...) reuse this
         # provider; provider_name is used to look up the model's thinking-effort spec.
         self.provider_name = provider_name
+        self.trace_sink = trace_sink
+        self._trace_logprobs = trace_logprobs
+        self._trace_extra_body: Dict[str, Any] = (
+            dict(DEFAULT_TRACE_EXTRA_BODY) if trace_extra_body is None else dict(trace_extra_body)
+        )
         # Sticky conversation id for providers that pin requests to a cache-warm server.
         # xAI documents this as the Chat Completions header ``x-grok-conv-id`` (Responses
         # API uses body ``prompt_cache_key`` on the dedicated Responses providers).
@@ -799,6 +1002,23 @@ class OpenAIProvider(BaseLLMProvider):
     def _estimate_image_tokens(self, base64_data_length: int) -> int:
         return estimate_image_tokens(base64_data_length)
 
+    def _apply_trace_params(self, generation_params: Dict[str, Any]) -> None:
+        if self.trace_sink is None:
+            return
+        if self._trace_logprobs:
+            generation_params.setdefault("logprobs", True)
+        if self._trace_extra_body:
+            self._merge_request_params(generation_params, {"extra_body": dict(self._trace_extra_body)})
+
+    def _default_reasoning_replay(self, model: str) -> Optional[str]:
+        if not is_custom_provider(self.provider_name):
+            return None
+        try:
+            get_model_specs(self.provider_name, model)
+        except ValueError:
+            return "auto"
+        return None
+
     async def stream(
         self,
         messages: MessageHistory,
@@ -824,6 +1044,7 @@ class OpenAIProvider(BaseLLMProvider):
             pass
 
         self._apply_model_request_rules(generation_params)
+        self._apply_trace_params(generation_params)
 
         # Combine system message with messages if provided
         if system:
@@ -838,8 +1059,18 @@ class OpenAIProvider(BaseLLMProvider):
         # `chat.completions.create()` is async, so its parameter transform (which walks
         # every node of the request body) runs inline on the loop. See the Anthropic
         # provider, whose `messages.stream()` is synchronous and can be built off-loop.
+        model_name = str(generation_params["model"])
         payload = await asyncio.to_thread(
-            messages.to_openai, provider=self.provider_name, model=generation_params["model"]
+            messages.to_openai,
+            provider=self.provider_name,
+            model=model_name,
+            default_reasoning_replay=self._default_reasoning_replay(model_name),
+        )
+        eff_temp = generation_params.get("temperature")
+        eff_max_tokens = (
+            generation_params.get("max_tokens")
+            if "max_tokens" in generation_params
+            else generation_params.get("max_completion_tokens")
         )
         return OpenAIStreamWrapper(
             await self.async_client.chat.completions.create(
@@ -849,7 +1080,10 @@ class OpenAIProvider(BaseLLMProvider):
             ),
             requested_include_usage=True,
             provider_name=self.provider_name,
-            model=str(generation_params["model"]),
+            model=model_name,
+            trace_sink=self.trace_sink,
+            trace_temperature=float(eff_temp) if isinstance(eff_temp, (int, float)) else None,
+            trace_max_tokens=int(eff_max_tokens) if type(eff_max_tokens) is int else None,
         )
 
     async def generate(
@@ -863,14 +1097,19 @@ class OpenAIProvider(BaseLLMProvider):
         generation_params.update(kwargs)
         self._apply_thinking_params(generation_params, params)
         self._apply_model_request_rules(generation_params)
+        self._apply_trace_params(generation_params)
 
         # Combine system message with messages if provided
         if system:
             messages = MessageHistory([system] + messages)
 
         await self.rate_limiter.acquire()
+        model_name = str(generation_params["model"])
         payload = await asyncio.to_thread(
-            messages.to_openai, provider=self.provider_name, model=generation_params["model"]
+            messages.to_openai,
+            provider=self.provider_name,
+            model=model_name,
+            default_reasoning_replay=self._default_reasoning_replay(model_name),
         )
         response = await self.async_client.chat.completions.create(
             messages=payload,
@@ -881,20 +1120,22 @@ class OpenAIProvider(BaseLLMProvider):
         resolved = getattr(response, "model", None)
         if isinstance(resolved, str):
             usage_data["resolved_model"] = resolved
-        publish_observation(
-            observation_from_metadata(usage_data, self.provider_name, str(generation_params["model"]), complete=True)
-        )
+        publish_observation(observation_from_metadata(usage_data, self.provider_name, model_name, complete=True))
         # Extract message and add usage data. finish_reason lives on the choice,
         # not the message — pass it through or stop_reason is silently None.
-        response_message = response.choices[0].message
+        choice0 = response.choices[0]
+        response_message = choice0.message
+        raw_finish_reason = getattr(choice0, "finish_reason", None)
         message = Message.from_openai(
             response_message,
-            finish_reason=getattr(response.choices[0], "finish_reason", None),
+            finish_reason=raw_finish_reason,
         )
         message.usage_metadata["provider"] = self.provider_name
-        if getattr(response_message, "reasoning_content", None):
+        reasoning_content = read_wire(response_message, "reasoning_content")
+        reasoning = read_wire(response_message, "reasoning")
+        if reasoning_content:
             message.usage_metadata["reasoning_field"] = "reasoning_content"
-        elif getattr(response_message, "reasoning", None):
+        elif reasoning:
             message.usage_metadata["reasoning_field"] = "reasoning"
 
         # Add usage data from the response
@@ -905,4 +1146,40 @@ class OpenAIProvider(BaseLLMProvider):
                 "OpenAIProvider.generate: response contains no usage metadata; billing may be skipped"
             )
 
-        return attach_normalized_usage(message, self.provider_name, str(generation_params["model"]))
+        if self.trace_sink is not None:
+            prompt_tokens = _extract_prompt_token_ids(response, choice0) or []
+            logprobs, token_texts, fallback_ids = _extract_choice_logprobs(choice0)
+            sampled_tokens = _extract_non_stream_sampled_tokens(response, choice0, fallback_ids)
+            sampled_text = (
+                "".join(token_texts)
+                if token_texts
+                else f"{reasoning_content or reasoning or ''}{getattr(response_message, 'content', None) or ''}"
+            )
+            origin = current_llm_call_origin()
+            eff_temp = generation_params.get("temperature")
+            eff_max_tokens = (
+                generation_params.get("max_tokens")
+                if "max_tokens" in generation_params
+                else generation_params.get("max_completion_tokens")
+            )
+            raw_stop = str(raw_finish_reason or "")
+            _emit_trace_record(
+                self.trace_sink,
+                TokenTraceRecord(
+                    model=model_name,
+                    base_model=resolved if isinstance(resolved, str) and resolved else model_name,
+                    request_role=origin.to_payload() if origin is not None else None,
+                    prompt_tokens=prompt_tokens,
+                    sampled_tokens=sampled_tokens,
+                    sampled_text=sampled_text,
+                    logprobs=logprobs,
+                    stop_reason=raw_stop,
+                    termination=raw_stop,
+                    cache_hit_tokens=int(usage_data.get("cache_read_input_tokens") or 0),
+                    temperature=float(eff_temp) if isinstance(eff_temp, (int, float)) else None,
+                    max_tokens=int(eff_max_tokens) if type(eff_max_tokens) is int else None,
+                    provider=self.provider_name,
+                ),
+            )
+
+        return attach_normalized_usage(message, self.provider_name, model_name)

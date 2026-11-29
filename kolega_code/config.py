@@ -158,6 +158,14 @@ class CustomEndpointConfig(BaseModel):
     reasoning_replay: str = Field(
         default="auto", description="Reasoning replay field: auto|reasoning_content|reasoning|off"
     )
+    trace_logprobs: bool = Field(
+        default=True,
+        description="Include logprobs=True when a trace_sink is active (openai_chat)",
+    )
+    trace_extra_body: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Override extra_body merged when a trace_sink is active (defaults to {'return_token_ids': True}; {} disables)",
+    )
 
     @field_validator("base_url")
     @classmethod
@@ -415,7 +423,13 @@ class AgentConfig(BaseModel):
         """Connection kwargs (``base_url``/``api_style``/``default_headers``) for an LLMClient on this route."""
         endpoint = self.custom_endpoint_for(model_config)
         if endpoint is not None:
-            return {"base_url": endpoint.base_url, "api_style": endpoint.api_style}
+            kwargs: Dict[str, Any] = {"base_url": endpoint.base_url, "api_style": endpoint.api_style}
+            if endpoint.api_style == "openai_chat":
+                if not endpoint.trace_logprobs:
+                    kwargs["trace_logprobs"] = False
+                if endpoint.trace_extra_body is not None:
+                    kwargs["trace_extra_body"] = dict(endpoint.trace_extra_body)
+            return kwargs
         if model_config.provider == ModelProvider.CLOUDFLARE_WORKERS_AI:
             return cloudflare_workers_ai.connection_kwargs(self.cloudflare_account_id, self.cloudflare_ai_gateway_id)
         return {}

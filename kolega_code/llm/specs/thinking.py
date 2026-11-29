@@ -178,6 +178,7 @@ _REASONING_REPLAY_FIELDS: Dict[str, str] = {
     "cloudflare_workers_ai": "auto",
     "dashscope": "reasoning_content",
     "fireworks": "reasoning_content",
+    "llama": "auto",
     "ollama_cloud": "reasoning",
     # OpenRouter emits reasoning as delta.reasoning and requires it echoed back on
     # assistant tool-call turns whenever reasoning is enabled.
@@ -229,7 +230,8 @@ def reasoning_replay_field(provider: str, model_name: str) -> Optional[str]:
         value = str(specs["reasoning_replay"])
         return None if value == "off" else value
 
-    field = _REASONING_REPLAY_FIELDS.get(_provider_value(provider))
+    provider_key = _provider_value(provider)
+    field = _REASONING_REPLAY_FIELDS.get(provider_key)
     if field is None:
         return None
     # A model whose reasoning cannot survive the round trip (an Anthropic model
@@ -239,8 +241,8 @@ def reasoning_replay_field(provider: str, model_name: str) -> Optional[str]:
     try:
         spec = get_thinking_effort_spec(provider, model_name)
     except ValueError:
-        # get_model_specs raises for unknown provider/model; treat as non-reasoning.
-        return None
+        # Local llama servers accept arbitrary uncatalogued model ids.
+        return field if provider_key == "llama" else None
     # A declared spec gates on its mode; spec-less models may reason by default.
     if spec is not None and spec.mode not in _REASONING_REPLAY_MODES:
         return None
