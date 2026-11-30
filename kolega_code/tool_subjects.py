@@ -46,6 +46,13 @@ _SENSITIVE_NAME = re.compile(
     r"header|username|connection.?string",
     re.IGNORECASE,
 )
+_EMBEDDED = re.compile(r"<<|`|\$\(|<\(|>\(")
+# Quoting or shell punctuation makes shlex tokenize differently from str.split().
+_SHELL_SPECIAL = re.compile(r"['\"\\;&|<>]")
+_CURL_PAYLOAD_FLAG = re.compile(r"^-[a-zA-Z]*[uUpHbFdEK]")
+_PYTHON_PROGRAM = re.compile(r"python\d+(?:\.\d+)?")
+_SHORT_FLAGS = frozenset("uUpH")
+_INLINE_CODE_FLAGS = frozenset({"-c", "-e", "-command", "-encodedcommand", "-enc"})
 _SENSITIVE_WORDS = frozenset({"auth", "key", "pass", "pwd", "sig", "jwt", "bearer", "basic"})
 _PAYLOAD_FLAGS = frozenset(
     {
@@ -149,8 +156,18 @@ def _joined_strings(value: object, separator: str) -> str:
     return separator.join(value)
 
 
+#: ASCII controls: whitespace becomes a space, other Cc code points are dropped.
+#: Python counts the information separators 0x1C-0x1F as whitespace.
+_ASCII_CONTROLS: dict[int, str | None] = {
+    code: (" " if code in {0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E, 0x1F} else None)
+    for code in (*range(0x00, 0x20), 0x7F)
+}
+
+
 def _clean(text: str) -> str:
     text = _ANSI.sub("", text)
+    if text.isascii():
+        return text.translate(_ASCII_CONTROLS)
     return "".join(
         " " if char.isspace() else char
         for char in text
@@ -239,6 +256,11 @@ def _sensitive_name(name: str) -> bool:
     return bool(_SENSITIVE_NAME.search(name)) or name in _SENSITIVE_WORDS
 
 
+def _program_is_interpreter(token: str) -> bool:
+    program = posixpath.basename(token).lower()
+    return program in _INTERPRETERS or (program.startswith("python") and _PYTHON_PROGRAM.fullmatch(program) is not None)
+
+
 def _safe_command_parts(text: str, values: tuple[str, ...]) -> str:
     """Suppress from the first suspect argument, including malformed quotes.
 
@@ -246,55 +268,84 @@ def _safe_command_parts(text: str, values: tuple[str, ...]) -> str:
     quoting; a redacted prefix may be re-quoted, and is never meant for execution.
     """
     # Shell expansions and heredocs can contain whole programs or file bodies.
-    embedded = re.search(r"<<|`|\$\(|<\(|>\(", text)
+    embedded = _EMBEDDED.search(text)
     if embedded:
         prefix = _safe_command_parts(text[: embedded.start()], values)
         return f"{prefix} {SECRET_PLACEHOLDER}".strip()
-    try:
-        # Decode quote-concatenated URL arguments before removing their query
-        # or userinfo. Stripping a raw URL prefix first could orphan its secret
-        # suffix (for example ?token='a value with spaces').
-        arguments = shlex.split(text)
-        safe_arguments: list[str] = []
-        for argument in arguments:
-            start = _url_start(argument)
-            if start is not None:
-                argument = argument[:start] + (_safe_url(argument[start:]) or SECRET_PLACEHOLDER)
-            safe_arguments.append(argument)
-        if safe_arguments != arguments:
-            text = shlex.join(safe_arguments)
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|<>")
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        tokens = list(lexer)
-    except ValueError:
-        # A subject can be prose or a path, not shell input. Preserve ordinary
-        # word apostrophes only after inspecting the dequoted form for secrets.
-        # Real command inputs are validated separately before reaching here.
-        words = re.sub(r"(?<=\w)'(?=\w)", "", text)
-        if words != text:
-            inspected = _safe_command_parts(words, values)
-            return text if inspected == words else inspected
-        # A quote/backslash may hide the boundary of a sensitive value. Do not
-        # display even a partial token from an invalid command/metadata string.
-        return ""
-    programs = {posixpath.basename(token).lower() for token in tokens}
-    interpreter = bool(programs & _INTERPRETERS) or any(
-        re.fullmatch(r"python\d+(?:\.\d+)?", program) for program in programs
-    )
+
+    if _SHELL_SPECIAL.search(text) is None and "//" not in text:
+        # Without quotes or shell punctuation the lexer output is exactly
+        # str.split(), and no URL can hide in a dequoted argument.
+        tokens = text.split()
+        if "=" not in text and ":" not in text and "-" not in text:
+            # No token can be an assignment, header, flag or payload.
+            decoded = shlex.join(tokens)
+            redacted = _redact(decoded, values)
+            return redacted if redacted != decoded else text
+    else:
+        try:
+            # Dequoting can join slashes ("/'" + "/") into a URL, so inspect the
+            # split form even when the raw text has no literal "//".
+            arguments = shlex.split(text)
+            safe_arguments: list[str] = []
+            for argument in arguments:
+                start = _url_start(argument)
+                if start is not None:
+                    argument = argument[:start] + (_safe_url(argument[start:]) or SECRET_PLACEHOLDER)
+                safe_arguments.append(argument)
+            if safe_arguments != arguments:
+                text = shlex.join(safe_arguments)
+            lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|<>")
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            tokens = list(lexer)
+        except ValueError:
+            # A subject can be prose or a path, not shell input. Preserve ordinary
+            # word apostrophes only after inspecting the dequoted form for secrets.
+            # Real command inputs are validated separately before reaching here.
+            words = re.sub(r"(?<=\w)'(?=\w)", "", text)
+            if words != text:
+                inspected = _safe_command_parts(words, values)
+                return text if inspected == words else inspected
+            # A quote/backslash may hide the boundary of a sensitive value. Do not
+            # display even a partial token from an invalid command/metadata string.
+            return ""
+
+    interpreter: bool | None = None
+    has_curl: bool | None = None
+    token_count = len(tokens)
     for index, token in enumerate(tokens):
-        name = re.split(r"[=:]", token, maxsplit=1)[0]
-        assignment = "=" in token and _sensitive_name(name)
-        header = ":" in token and _sensitive_name(name)
+        equals = token.find("=")
+        colon = token.find(":")
+        cut = -1
+        if equals >= 0:
+            cut = equals
+        if colon >= 0 and (cut < 0 or colon < cut):
+            cut = colon
+        name = token
+        sensitive_name = False
+        if cut >= 0:
+            name = token[:cut]
+            sensitive_name = _sensitive_name(name)
+        assignment = equals >= 0 and sensitive_name
+        header = colon >= 0 and sensitive_name
         separated_value = (
-            _sensitive_name(token) and index + 1 < len(tokens) and tokens[index + 1].startswith(("=", ":"))
+            index + 1 < token_count and tokens[index + 1].startswith(("=", ":")) and _sensitive_name(token)
         )
-        long_flag = token.startswith("--") and (_sensitive_name(name) or name[2:] in _PAYLOAD_FLAGS)
-        # These short options commonly carry credentials (including attached
-        # forms such as -uuser:pass, -HAuthorization:..., and -pfake-password).
-        short_flag = bool(re.match(r"^-[uUpH]", token))
-        curl_payload = "curl" in programs and bool(re.match(r"^-[a-zA-Z]*[uUpHbFdEK]", token))
-        inline_code = interpreter and token.lower() in {"-c", "-e", "-command", "-encodedcommand", "-enc"}
+        long_flag = False
+        if token.startswith("--"):
+            long_flag = (sensitive_name if cut >= 0 else _sensitive_name(token)) or name[2:] in _PAYLOAD_FLAGS
+        short_flag = len(token) >= 2 and token[0] == "-" and token[1] in _SHORT_FLAGS
+        curl_payload = False
+        if token[:1] == "-" and _CURL_PAYLOAD_FLAG.match(token) is not None:
+            if has_curl is None:
+                has_curl = any(posixpath.basename(candidate).lower() == "curl" for candidate in tokens)
+            curl_payload = has_curl
+        inline_code = False
+        if token[:1] == "-" and token.lower() in _INLINE_CODE_FLAGS:
+            if interpreter is None:
+                interpreter = any(_program_is_interpreter(candidate) for candidate in tokens)
+            inline_code = interpreter
         if assignment or header or separated_value or long_flag or short_flag or curl_payload or inline_code:
             prefix = shlex.join(tokens[:index])
             return f"{prefix} {SECRET_PLACEHOLDER}".strip()

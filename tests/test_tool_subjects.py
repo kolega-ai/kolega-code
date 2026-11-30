@@ -290,6 +290,13 @@ def test_single_line_plain_unicode(value: str, expected: str) -> None:
     assert sanitize_tool_subject(value) == expected
 
 
+def test_ascii_control_whitespace_survives_cleaning() -> None:
+    # Python treats the information separators as whitespace; they must become
+    # separators rather than be dropped like other C0 controls.
+    assert sanitize_tool_subject("a\x1cb\x1dc\x1ed\x1fe") == "a b c d e"
+    assert sanitize_tool_subject("a\x0bb\x0cc") == "a b c"
+
+
 @pytest.mark.parametrize(
     ("tool_name", "inputs", "expected"),
     [
@@ -307,6 +314,26 @@ def test_plain_apostrophes_and_hosted_metadata(tool_name: str, inputs: object, e
     subject = build_tool_subject(tool_name, inputs)
     assert subject == expected
     assert sanitize_tool_subject(subject) == expected
+
+
+def test_long_plain_subjects_skip_token_inspection_without_changing_output() -> None:
+    # No "=", ":" or "-" can make a token an assignment, header, flag or payload,
+    # so sanitization must return the plain (truncated) text untouched.
+    plain = " ".join(["ordinary", "search", "words"] * 400)
+    assert sanitize_tool_subject(plain) == plain[: MAX_SUBJECT_LENGTH - 1] + "…"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The program scan is deferred until a token needs it; the interpreter or
+        # curl can appear anywhere, including after the suspect argument.
+        "-c FAKE_CREDENTIAL_TAIL " + "arg " * 200 + "python3.11",
+        "-bFAKE_CREDENTIAL_TAIL " + "arg " * 200 + "curl",
+    ],
+)
+def test_deferred_program_scan_still_suppresses(command: str) -> None:
+    assert sanitize_tool_subject(command) == SECRET_PLACEHOLDER
 
 
 def test_size_bounds_and_redaction_before_final_truncation() -> None:
