@@ -28,7 +28,6 @@ from kolega_code.cli.loop import (
     loop_state_label,
     loop_status_summary,
     parse_duration,
-    parse_interval,
     parse_loop_command,
     parse_schedule_text,
     read_loop_md,
@@ -80,13 +79,6 @@ def test_parse_duration_accepts_compact_and_natural_forms(text, seconds):
 def test_parse_duration_rejects_non_durations(text):
     with pytest.raises(LoopError):
         parse_duration(text)
-
-
-def test_parse_interval_enforces_the_floor():
-    assert parse_interval("15s") == MIN_INTERVAL_SECONDS
-    with pytest.raises(LoopError) as excinfo:
-        parse_interval("5s")
-    assert str(MIN_INTERVAL_SECONDS) in str(excinfo.value)
 
 
 def test_interval_schedule_enforces_the_floor():

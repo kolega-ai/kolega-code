@@ -19,7 +19,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Optional
 
 #: How far ahead ``next_fire_after`` will search before giving up. Four years
 #: covers the worst realistic case, ``0 0 29 2 *`` (February 29th), from any
@@ -205,16 +204,3 @@ class CronSchedule:
             f"Cron expression {self.expression!r} has no matching time within "
             f"{SEARCH_HORIZON_DAYS // 366} years — check the day-of-month and month fields."
         )
-
-
-def parse_cron(expression: str) -> CronSchedule:
-    """Convenience wrapper around :meth:`CronSchedule.parse`."""
-    return CronSchedule.parse(expression)
-
-
-def try_parse_cron(expression: str) -> Optional[CronSchedule]:
-    """Parse ``expression``, returning ``None`` instead of raising on failure."""
-    try:
-        return CronSchedule.parse(expression)
-    except CronError:
-        return None
