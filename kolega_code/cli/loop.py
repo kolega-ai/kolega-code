@@ -179,14 +179,6 @@ def _try_duration(text: str) -> Optional[int]:
         return None
 
 
-def parse_interval(text: str) -> int:
-    """Parse an interval and enforce :data:`MIN_INTERVAL_SECONDS`."""
-    seconds = parse_duration(text)
-    if seconds < MIN_INTERVAL_SECONDS:
-        raise LoopError(messages.LOOP_INTERVAL_TOO_SHORT.format(minimum=MIN_INTERVAL_SECONDS))
-    return seconds
-
-
 # ----------------------------------------------------------------------
 # Schedules
 # ----------------------------------------------------------------------
