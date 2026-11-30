@@ -67,7 +67,7 @@ def main() -> None:
     print(f"{'workload':>18} {'chars':>7} {'out chars':>10} {'digest':>9} {'ms/call':>9}")
     for label, subject in _workloads():
         result = sanitize_tool_subject(subject)
-        digest = hashlib.sha1(result.encode("utf-8")).hexdigest()[:8]
+        digest = hashlib.sha256(result.encode("utf-8")).hexdigest()[:8]
         iterations = max(1, min(2_000, 2_000_000 // max(len(subject), 1)))
         elapsed = _median_ms(
             lambda subject=subject: sanitize_tool_subject(subject),
