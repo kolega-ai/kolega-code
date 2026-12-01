@@ -41,6 +41,7 @@ from ._app_test_utils import (
     first_text_styles,
     question_payload,
     renderable_text,
+    wait_for_layout,
 )
 
 
@@ -101,7 +102,9 @@ async def test_textual_app_slash_dropdown_lists_skills_with_descriptions(
         dropdown = app.query_one("#completion_dropdown", CompletionDropdown)
         composer.focus()
         composer.insert("/demo")
-        await pilot.pause()
+        # Inserting text posts ChatComposer.Changed, so the dropdown opens a pump
+        # turn later; a fixed pause raced the message under load (CI 5459439e, 3.14).
+        await wait_for_layout(pilot, lambda: dropdown.is_open)
 
         assert dropdown.is_open
         entry = dropdown.highlighted_entry()
@@ -110,6 +113,7 @@ async def test_textual_app_slash_dropdown_lists_skills_with_descriptions(
         assert entry.description == "Use this demo skill."
 
         await pilot.press("tab")
+        await wait_for_layout(pilot, lambda: composer.text == "/demo-skill ")
         assert composer.text == "/demo-skill "
 
 
