@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from kolega_code.security import secrets
 from kolega_code.security.secrets import SECRET_PLACEHOLDER
 from kolega_code.tool_subjects import (
     MAX_SUBJECT_LENGTH,
@@ -345,6 +346,22 @@ def test_size_bounds_and_redaction_before_final_truncation() -> None:
     assert result == "x" * 230 + SECRET_PLACEHOLDER
     # A secret crossing the work boundary must not leave its prefix behind.
     assert sanitize_tool_subject("x" * 16_380 + secret, secret_values=[secret]) == ""
+
+
+def test_command_display_snapshots_environment_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Redacting each token must not rebuild the environment secret list per token."""
+    real_values = secrets._environment_values
+    calls: list[int] = []
+
+    def counting_values() -> list[str]:
+        calls.append(1)
+        return real_values()
+
+    monkeypatch.setattr(secrets, "_environment_values", counting_values)
+    command = " ".join(f"arg{index}" for index in range(120))
+
+    assert sanitize_tool_display({"command": command}) == {"command": command}
+    assert len(calls) == 1
 
 
 def test_environment_and_configured_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
