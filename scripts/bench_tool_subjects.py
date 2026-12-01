@@ -2,10 +2,13 @@
 """Measure tool-subject sanitization cost.
 
 Every tool call and tool result sanitizes its display subject for the transcript
-(``sanitize_tool_subject``), and the producer sanitizes it once more before the
-event is emitted. The sanitizer shells out to ``shlex`` twice and inspects every
-token, so a long search query or command is re-tokenized on each pass, while a
-plain path pays the fixed cost of both passes.
+(``sanitize_tool_subject``), and its structured display metadata goes through
+``sanitize_tool_display``; the producer sanitizes both once more before the event
+is emitted. The sanitizer shells out to ``shlex`` twice and inspects every token,
+so a long search query or command is re-tokenized on each pass, while a plain
+path pays the fixed cost of both passes. A command display redacts every token,
+which re-scans the configured and environment secret values unless the caller
+snapshots them once.
 
 Run this before and after changing ``kolega_code/tool_subjects.py``:
 
@@ -14,8 +17,9 @@ Run this before and after changing ``kolega_code/tool_subjects.py``:
 
 Workloads are synthetic but shaped like real subjects: paths, short and long
 commands, a URL-bearing command, a heredoc, and plain prose at the work-limit
-sizes. "out chars" and the short digest let a before/after run confirm the
-output did not change, not just the timing.
+sizes, plus the same shapes through the structured command-display path. "out
+chars" and the short digest let a before/after run confirm the output did not
+change, not just the timing.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ import statistics
 import time
 from typing import Callable
 
-from kolega_code.tool_subjects import sanitize_tool_subject
+from kolega_code.tool_subjects import sanitize_tool_display, sanitize_tool_subject
 
 PROSE = "ordinary search words without shell punctuation and more of it "
 
@@ -59,6 +63,15 @@ def _median_ms(action: Callable[[], object], *, repeat: int, iterations: int) ->
     return statistics.median(samples)
 
 
+def _display_workloads() -> list[tuple[str, str]]:
+    return [
+        ("short command", "pytest -q tests/test_tool_subjects.py"),
+        ("long command", _repeat_to("rg -n 'needle' src --exclude-dir=node_modules ", 1_500)),
+        ("heredoc", "cat <<'EOF'\n" + "body line with no secrets\n" * 150 + "EOF\n"),
+        ("unicode command", _repeat_to("echo héllo café ✓ ", 1_000)),
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repeat", type=int, default=9)
@@ -75,6 +88,20 @@ def main() -> None:
             iterations=iterations,
         )
         print(f"{label:>18} {len(subject):>7} {len(result):>10} {digest:>9} {elapsed:>9.4f}")
+
+    print()
+    print(f"{'command display':>18} {'chars':>7} {'out chars':>10} {'digest':>9} {'ms/call':>9}")
+    for label, command in _display_workloads():
+        value = {"command": command}
+        result = str(sanitize_tool_display(value).get("command", ""))
+        digest = hashlib.sha256(result.encode("utf-8")).hexdigest()[:8]
+        iterations = max(1, min(200, 200_000 // max(len(command), 1)))
+        elapsed = _median_ms(
+            lambda value=value: sanitize_tool_display(value),
+            repeat=args.repeat,
+            iterations=iterations,
+        )
+        print(f"{label:>18} {len(command):>7} {len(result):>10} {digest:>9} {elapsed:>9.4f}")
 
 
 if __name__ == "__main__":
