@@ -102,13 +102,25 @@ def _exact_mapping(value: object, keys: frozenset[str], label: str) -> dict[str,
     return cast(dict[str, Any], value)
 
 
+def _contains_surrogate(value: str) -> bool:
+    # Encoding rejects exactly the surrogate code points this validator
+    # excludes, without a per-character Python loop over multi-megabyte payloads.
+    if value.isascii():
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def _validate_json_value(value: object, *, depth: int = 0) -> JSONValue:
     if depth > 64:
         raise _invalid("invalid_json_value", "JSON nesting is too deep")
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, str):
-        if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
+        if _contains_surrogate(value):
             raise _invalid("invalid_json_value", "JSON strings must contain valid Unicode scalar values")
         return value
     if _is_int(value):
@@ -124,7 +136,7 @@ def _validate_json_value(value: object, *, depth: int = 0) -> JSONValue:
     if isinstance(value, dict):
         if not all(isinstance(key, str) for key in value):
             raise _invalid("invalid_json_value", "JSON object keys must be strings")
-        if any(any(0xD800 <= ord(character) <= 0xDFFF for character in key) for key in value):
+        if any(_contains_surrogate(key) for key in value):
             raise _invalid("invalid_json_value", "JSON strings must contain valid Unicode scalar values")
         return {key: _validate_json_value(item, depth=depth + 1) for key, item in value.items()}
     raise _invalid("invalid_json_value", "payload contains a non-JSON value")
