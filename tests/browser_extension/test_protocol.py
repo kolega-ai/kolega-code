@@ -98,6 +98,9 @@ def test_protocol_rejects_lone_surrogates_before_utf8_serialization() -> None:
     original = request()
     with pytest.raises(ProtocolValidationError, match="Unicode scalar"):
         Envelope.response_for(original, {"text": "\ud800"})
+    with pytest.raises(ProtocolValidationError, match="Unicode scalar"):
+        Envelope.response_for(original, {"\ud800": "value"})
+    Envelope.response_for(original, {"text": "emoji 😀 and é"})
 
     escaped = json.dumps(
         {
