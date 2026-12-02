@@ -608,6 +608,7 @@ async def test_background_spill_is_normalized_and_raw_spool_is_internal(manager,
         "import sys,time;sys.stdout.write('BEGIN\\n' + 'x' * 60000 + '\\nEND\\n');sys.stdout.flush();time.sleep(30)"
     )
     command = f"{shlex.quote(sys.executable)} -c {shlex.quote(script)}"
+    expected = b"BEGIN\n" + b"x" * 60000 + b"\nEND\n"
 
     result = await manager.exec_command(command, yield_time_ms=1000, background=True)
 
@@ -616,11 +617,18 @@ async def test_background_spill_is_normalized_and_raw_spool_is_internal(manager,
     session = manager.sessions[result.session_id]
     raw_spool = session.log_path
     assert raw_spool is not None
+    # The child may still be starting when the one-second background yield ends;
+    # drain until its output has crossed SPILL_THRESHOLD_BYTES instead of assuming
+    # the first window already did. A loaded/coverage runner can miss 50 KiB.
+    async with asyncio.timeout(10):
+        while result.spill_path is None or result.spill_bytes < len(expected):
+            assert result.session_id is not None
+            await asyncio.sleep(0.05)
+            result = await manager.write_stdin(result.session_id, "", yield_time_ms=250)
     assert result.spill_path is not None
     assert os.path.realpath(raw_spool) != os.path.realpath(result.spill_path)
     spill = Path(result.spill_path).read_bytes()
-    assert spill.startswith(b"BEGIN\n")
-    assert spill.endswith(b"\nEND\n")
+    assert spill == expected
     assert result.spill_bytes == len(spill)
 
     await manager.kill_session(result.session_id, "TERM")
