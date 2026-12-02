@@ -66,7 +66,8 @@ def _median_ms(action: Callable[[], object], *, repeat: int, iterations: int) ->
 def _display_workloads() -> list[tuple[str, str]]:
     return [
         ("short command", "pytest -q tests/test_tool_subjects.py"),
-        ("long command", _repeat_to("rg -n 'needle' src --exclude-dir=node_modules ", 1_500)),
+        ("plain long", _repeat_to("rg -n needle src --exclude-dir=node_modules ", 1_500)),
+        ("quoted long", _repeat_to("rg -n 'needle' src --exclude-dir=node_modules ", 1_500)),
         ("heredoc", "cat <<'EOF'\n" + "body line with no secrets\n" * 150 + "EOF\n"),
         ("unicode command", _repeat_to("echo héllo café ✓ ", 1_000)),
     ]
