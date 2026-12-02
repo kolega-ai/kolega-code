@@ -6,6 +6,40 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+## 0.60.0 - 2026-12-02
+
+### Changed
+
+- **Large images are downscaled before they are sent, on every provider.** A
+  picture over the request budget (10 MiB once encoded) goes to the model as a
+  downscaled copy instead of the original, as Anthropic already did, and each
+  provider's pixel limits are honored too (Anthropic 8,000 px; DeepSeek 8,192 px,
+  or 4,096 px from the 15th image on). Session history keeps the original. On
+  DeepSeek, two large phone photos used to push every later request over the
+  provider's 48 MiB limit. Clipboard and data-URI pastes over 20 MB are now
+  declined with a hint, the same limit `read_image`, `@mention` and
+  `/attach <path>` already applied.
+
+- **Command displays render faster.** Terminal command titles skip needless
+  shell parsing, token sanitizing and environment re-scanning; a long plain
+  command drops from about 10 ms to 1.5 ms with identical output.
+
+- **OpenRouter model catalog refreshed** (2026-12-01): 292 tool-capable models,
+  21 featured. `google/gemini-3.8-flash` and `google/gemini-4-neon` are now
+  featured; `google/gemini-4-carbon` and `xiaomi/mimo-v2.6-flash` are not
+  (7 models added, 12 removed in total).
+
+### Fixed
+
+- **Large pictures no longer freeze the interface.** An image read by a tool
+  was decoded twice on the UI thread and again on every transcript restore; it
+  is now rendered once off the UI thread and memoized. Downscaling prices a
+  small probe instead of a discarded full-size encode, and 48 MP phone photos
+  are downscaled instead of being silently replaced by a placeholder.
+
+- **A provider's "request too large" response (HTTP 413) now reads as a clear
+  error** instead of echoing the gateway's HTML page.
+
 ## 0.59.0 - 2026-11-29
 
 ### Added
