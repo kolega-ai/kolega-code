@@ -525,6 +525,14 @@ def map_openai_errors(error: "OpenAIError", provider: str | None = None) -> LLME
             return LLMTimeout(message=f"OpenAI APIError: {str(error)}", provider=provider)
         elif status_code == 409:
             return LLMInternalServerError(message=f"OpenAI APIError: {str(error)}", provider=provider)
+        elif status_code == 413:
+            # Gateways answer an oversized body with an HTML page (DeepSeek's
+            # openresty does); the page is not worth showing.
+            return LLMInvalidRequestError(
+                message="OpenAI APIError: Error code: 413 - the request body was too large for this provider "
+                "(images are downscaled automatically; very long tool output can still exceed the limit)",
+                provider=provider,
+            )
         elif status_code == 422:
             return LLMUnprocessableEntityError(message=f"OpenAI APIError: {str(error)}", provider=provider)
         elif status_code == 429:

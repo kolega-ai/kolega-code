@@ -239,13 +239,21 @@ class CommandHandlersMixin(tui_app_base.KolegaAppBase):
 
     async def _paste_clipboard_image_worker(self) -> None:
         from kolega_code.cli.clipboard_image import read_clipboard_image
-        from kolega_code.utils.images import encode_image_attachment
+        from kolega_code.utils.images import MAX_IMAGE_BYTES, encode_image_attachment
 
         result = await read_clipboard_image()
         if result is None:
             self._show_composer_hint(messages.ATTACH_CLIPBOARD_EMPTY, tone="warning")
             return
         data, media_type = result
+        if len(data) > MAX_IMAGE_BYTES:
+            self._show_composer_hint(
+                messages.ATTACH_TOO_LARGE.format(
+                    size_mb=len(data) / (1024 * 1024), limit_mb=MAX_IMAGE_BYTES // (1024 * 1024)
+                ),
+                tone="warning",
+            )
+            return
         attachment = encode_image_attachment(data, media_type, path="clipboard")
         # Vision check is centralized in add_pending_image_attachment.
         self.add_pending_image_attachment(attachment)

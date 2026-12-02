@@ -84,6 +84,7 @@ from . import app_base as tui_app_base
 from . import constants as tui_constants
 from . import mcp_ops
 from . import state as tui_state
+from . import transcript as tui_transcript
 from . import widgets as tui_widgets
 
 
@@ -2278,7 +2279,9 @@ class AgentRuntimeMixin(tui_app_base.KolegaAppBase):
                     archived = await asyncio.to_thread(self._session_recorder.read_archived_background_messages)
                     # UI-only reports must never enter restore_message_history:
                     # they belong to the retiring workspace, not its successor.
-                    self._restore_conversation_history([*history, *archived])
+                    restored_history = [*history, *archived]
+                    await asyncio.to_thread(tui_transcript.precompute_history_thumbnails, restored_history)
+                    self._restore_conversation_history(restored_history)
             if extension_bundle is not None:
                 await bind_extension_agent(extension_bundle, self.agent)
             await self._attach_background_jobs()
