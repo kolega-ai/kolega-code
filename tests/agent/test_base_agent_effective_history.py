@@ -205,7 +205,7 @@ class TestBaseAgent:
         base_agent.primary_model_config.model = "claude-opus-5"
         base_agent.supports_vision = True
         aggregate_limit = 60_000
-        monkeypatch.setattr(image_utils, "ANTHROPIC_MAX_REQUEST_IMAGE_BASE64_BYTES", aggregate_limit)
+        monkeypatch.setattr(image_utils, "MAX_REQUEST_IMAGE_BASE64_BYTES", aggregate_limit)
 
         outbound = base_agent._history_for_llm()
 

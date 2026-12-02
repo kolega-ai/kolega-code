@@ -98,6 +98,7 @@ def test_llm_exception_instantiation(exception_class):
         (404, LLMNotFoundError),
         (408, LLMTimeout),
         (409, LLMInternalServerError),
+        (413, LLMInvalidRequestError),
         (422, LLMUnprocessableEntityError),
         (429, LLMRateLimitError),
         (500, LLMInternalServerError),
@@ -127,6 +128,19 @@ def test_transient_openai_http_errors_are_in_retryable_families():
     assert isinstance(conflict, LLMInternalServerError)
     assert isinstance(unavailable, LLMInternalServerError)
     assert {timeout.provider, conflict.provider, unavailable.provider} == {"deepseek"}
+
+
+def test_oversized_body_413_reads_as_a_clear_non_retryable_request_error():
+    """DeepSeek's gateway answers a body over 48 MiB with an openresty HTML page."""
+    html = "<html><head><title>413 Request Entity Too Large</title></head><body>openresty</body></html>"
+    mapped = map_openai_errors(MockOpenAIError(html, status_code=413), provider="deepseek")
+
+    assert isinstance(mapped, LLMInvalidRequestError)
+    assert not isinstance(mapped, LLMConnectionError)
+    assert mapped.provider == "deepseek"
+    message = llm_error_message(mapped, model="deepseek-flash")
+    assert "too large for this provider" in message
+    assert "html" not in message
 
 
 def test_incomplete_response_is_retryable_connection_error():

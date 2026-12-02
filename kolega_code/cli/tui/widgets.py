@@ -1775,6 +1775,7 @@ class ChatComposer(TextArea):
         from pathlib import Path as _Path
 
         from kolega_code.utils.images import (
+            MAX_IMAGE_BYTES,
             encode_image_attachment,
             encode_image_file,
             image_media_type,
@@ -1784,6 +1785,22 @@ class ChatComposer(TextArea):
         if stripped.startswith("data:image/") and ";base64," in stripped:
             header, _, b64data = stripped.partition(";base64,")
             media_type = header[len("data:") :]  # e.g. image/png
+            # Priced on the encoded length (base64 is 4/3 of the bytes): decoding an
+            # oversized payload on the loop, or letting it fall through to the
+            # composer, would both paste megabytes of base64.
+            if len(b64data) > MAX_IMAGE_BYTES * 4 // 3 + 4:
+                from .. import messages
+
+                self.app._show_composer_hint(
+                    messages.ATTACH_TOO_LARGE.format(
+                        size_mb=len(b64data) * 3 / 4 / (1024 * 1024),
+                        limit_mb=MAX_IMAGE_BYTES // (1024 * 1024),
+                    ),
+                    tone="warning",
+                )
+                event.prevent_default()
+                event.stop()
+                return
             try:
                 raw = _b64.b64decode(b64data)
             except Exception:

@@ -354,7 +354,7 @@ def test_adapt_caps_aggregate_anthropic_image_payload_without_mutating_history(
     import kolega_code.utils.images as image_utils
 
     aggregate_limit = 60_000
-    monkeypatch.setattr(image_utils, "ANTHROPIC_MAX_REQUEST_IMAGE_BASE64_BYTES", aggregate_limit)
+    monkeypatch.setattr(image_utils, "MAX_REQUEST_IMAGE_BASE64_BYTES", aggregate_limit)
     valid = _image()
     nested_images = [_noise_jpeg() for _ in range(14)]
     results = [
@@ -400,7 +400,7 @@ def test_adapt_resizes_top_level_and_nested_anthropic_images_without_mutating_hi
     import kolega_code.utils.images as image_utils
 
     limit = 1_600
-    monkeypatch.setattr(image_utils, "ANTHROPIC_MAX_IMAGE_BASE64_BYTES", limit)
+    monkeypatch.setattr(image_utils, "MAX_IMAGE_BASE64_BYTES", limit)
     top_level = _noise_jpeg()
     nested = _noise_jpeg()
     result = ToolResult(
@@ -452,7 +452,7 @@ def test_adapt_resizes_image_nested_in_compatible_freeform_tool_result(monkeypat
     import kolega_code.utils.images as image_utils
 
     limit = 1_600
-    monkeypatch.setattr(image_utils, "ANTHROPIC_MAX_IMAGE_BASE64_BYTES", limit)
+    monkeypatch.setattr(image_utils, "MAX_IMAGE_BASE64_BYTES", limit)
     nested = _noise_jpeg()
     result = ToolResult(
         tool_use_id="freeform-image-call",
@@ -520,14 +520,38 @@ def test_adapt_applies_many_image_dimension_to_compatible_freeform_tool_result()
     assert _image_dimensions(nested) == (2_001, 100)
 
 
-def test_adapt_leaves_valid_url_and_non_anthropic_images_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "deepseek", "google", "zai"])
+def test_adapt_fits_oversized_images_for_every_provider(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
     import kolega_code.utils.images as image_utils
 
-    monkeypatch.setattr(image_utils, "ANTHROPIC_MAX_IMAGE_BASE64_BYTES", 128)
+    cap = 2048
+    monkeypatch.setattr(image_utils, "MAX_IMAGE_BASE64_BYTES", cap)
     valid = _image()
     url = ImageBlock(image_type="url", media_type="image/png", data="https://example.com/image.png")
     oversized = _noise_jpeg()
+    original_data = oversized.data
     history = [_user(valid, url, oversized)]
+
+    adapted = adapt_history_for_provider(
+        history,
+        target_provider=provider,
+        target_model="any-vision-model",
+        supports_vision=True,
+    )
+    assert adapted[0].content[0] is valid
+    assert adapted[0].content[1] is url
+
+    fitted = adapted[0].content[2]
+    assert isinstance(fitted, ImageBlock)
+    assert fitted is not oversized
+    assert len(fitted.data) <= cap
+    assert oversized.data is original_data
+
+
+def test_adapt_leaves_fitting_images_untouched_outside_known_dimension_caps() -> None:
+    """Only Anthropic and DeepSeek constrain pixel dimensions; a fitting image otherwise goes out byte-for-byte."""
+    fitting = _solid_png(9_000, 100)
+    history = [_user(fitting)]
 
     anthropic = adapt_history_for_provider(
         history,
@@ -535,23 +559,62 @@ def test_adapt_leaves_valid_url_and_non_anthropic_images_unchanged(monkeypatch: 
         target_model="claude-opus-5",
         supports_vision=True,
     )
-    assert anthropic[0].content[0] is valid
-    assert anthropic[0].content[1] is url
+    assert anthropic is not history
+    anthropic_image = anthropic[0].content[0]
+    assert isinstance(anthropic_image, ImageBlock)
+    assert _image_dimensions(anthropic_image) == (8_000, 89)
 
-    openai = adapt_history_for_provider(
-        history,
-        target_provider="openai",
-        target_model="gpt-5.4",
+    for provider in ("openai", "google", "zai"):
+        other = adapt_history_for_provider(
+            history,
+            target_provider=provider,
+            target_model="any-vision-model",
+            supports_vision=True,
+        )
+        assert other is history
+        assert other[0].content[0] is fitting
+
+
+def test_adapt_applies_deepseek_pixel_caps() -> None:
+    """Probed on api.deepseek.com/beta/responses: 8,192 px per edge, 4,096 px from the 15th image on."""
+    panorama = _solid_png(14_000, 800)
+
+    adapted = adapt_history_for_provider(
+        [_user(panorama)],
+        target_provider="deepseek",
+        target_model="deepseek-flash",
         supports_vision=True,
     )
-    assert openai is history
-    assert openai[0].content[2] is oversized
+    fitted = adapted[0].content[0]
+    assert isinstance(fitted, ImageBlock)
+    width, height = _image_dimensions(fitted)
+    assert width == 8_192
+    assert abs(height - 468) <= 1
+
+    wide = _solid_png(5_000, 100)
+    fourteen = [_user(*[_image() for _ in range(13)], wide)]
+    assert (
+        adapt_history_for_provider(
+            fourteen, target_provider="deepseek", target_model="deepseek-flash", supports_vision=True
+        )
+        is fourteen
+    )
+
+    fifteen = [_user(*[_image() for _ in range(14)], wide)]
+    adapted = adapt_history_for_provider(
+        fifteen, target_provider="deepseek", target_model="deepseek-flash", supports_vision=True
+    )
+    capped = adapted[0].content[-1]
+    assert isinstance(capped, ImageBlock)
+    width, height = _image_dimensions(capped)
+    assert width == 4_096
+    assert abs(height - 82) <= 1
 
 
 def test_adapt_omits_oversized_anthropic_image_when_resize_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     import kolega_code.utils.images as image_utils
 
-    monkeypatch.setattr(image_utils, "ANTHROPIC_MAX_IMAGE_BASE64_BYTES", 64)
+    monkeypatch.setattr(image_utils, "MAX_IMAGE_BASE64_BYTES", 64)
     invalid = ImageBlock(
         image_type="base64",
         media_type="image/png",
@@ -613,8 +676,8 @@ def test_adapt_reuses_cached_derivatives_when_new_images_shrink_the_shared_cap(
     # Aggregate budget forces the shared per-image cap below every image's size,
     # and the cap shrinks again when the fifth image lands.
     per_image = max(len(block.data) for block in blocks)
-    monkeypatch.setattr(image_utils, "ANTHROPIC_MAX_IMAGE_BASE64_BYTES", per_image)
-    monkeypatch.setattr(image_utils, "ANTHROPIC_MAX_REQUEST_IMAGE_BASE64_BYTES", per_image * 3)
+    monkeypatch.setattr(image_utils, "MAX_IMAGE_BASE64_BYTES", per_image)
+    monkeypatch.setattr(image_utils, "MAX_REQUEST_IMAGE_BASE64_BYTES", per_image * 3)
 
     encodes = []
     inner = image_utils.resize_base64_image_to_limit

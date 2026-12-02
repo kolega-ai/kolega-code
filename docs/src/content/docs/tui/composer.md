@@ -65,6 +65,11 @@ You can attach images for vision-capable models in several ways:
 Use `/detach` to clear pending attachments before sending. On a non-vision
 model, Kolega Code warns and blocks the send until you detach or switch models.
 
+Images over 20 MB are rejected with a hint; crop or downscale them first.
+Images that fit are sent as-is unless they exceed the request budget (10 MiB
+after encoding), in which case Kolega Code sends a downscaled copy to the model
+and keeps the original in your session history. This applies to every provider.
+
 ## File mentions with `@`
 
 Type `@` to reference a file. A fuzzy-searchable dropdown of project files appears

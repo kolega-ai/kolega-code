@@ -42,6 +42,7 @@ ATTACH_CLIPBOARD_EMPTY = (
     "No image on the clipboard, or no clipboard tool is available. "
     "Copy an image first, or use /attach <path> or @image.png."
 )
+ATTACH_TOO_LARGE = "That image is {size_mb:.0f} MB, over the {limit_mb} MB attach limit. Crop or downscale it first."
 
 # Turn progress
 WORKING = "Working…"
