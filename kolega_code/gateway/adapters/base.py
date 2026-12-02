@@ -113,7 +113,6 @@ class AdapterCapabilities:
     supports_typing: bool = False
     supports_groups: bool = False
     text_chunk_limit: int = 4096
-    max_media_mb: float = 5.0
     streaming_mode: str = STREAMING_FINAL_ONLY
 
 
