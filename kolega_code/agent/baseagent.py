@@ -1614,7 +1614,8 @@ class BaseAgent(LogMixin):
                     tool_display=tool_display,
                 )
 
-            output = await registry.call(tool_name, **inputs)
+            tool_output = await registry.call(tool_name, **inputs)
+            rendered_output = await self._render_tool_output(tool_output)
 
             # PostToolUse hooks: may replace the output or append context the model sees.
             post = await self.fire_hook(
@@ -1622,18 +1623,18 @@ class BaseAgent(LogMixin):
                 {
                     "tool_name": tool_name,
                     "tool_input": inputs,
-                    "tool_output": self._hook_text(output),
+                    "tool_output": rendered_output,
                     "is_error": False,
                 },
                 target=tool_name,
             )
-            output = self._apply_post_tool_hook(output, post)
+            output = self._apply_post_tool_hook(tool_output, post)
 
             # Handle the case where the output is a list of ContentBlock objects
             chat_message_content = output
             images: List[Tuple[str, str]] = []
             if isinstance(output, list):
-                chat_message_content = "\n\n".join(item.to_markdown() for item in output)
+                chat_message_content = rendered_output if output is tool_output else self._hook_text(output)
                 images = _image_payloads(output)
 
             # Send tool_result message for successful execution
@@ -1931,7 +1932,7 @@ class BaseAgent(LogMixin):
             max_retries=model_config.rate_limits.max_retries,
             requests_per_minute=model_config.rate_limits.requests_per_minute,
             tokens_per_minute=model_config.rate_limits.tokens_per_minute,
-            token_manager=self.config.get_chatgpt_token_manager(),
+            token_manager=self.config.get_token_manager(model_config.provider),
             usage_ledger=self.usage_ledger,
             trace_sink=self.llm_trace_sink,
             **self.config.llm_client_kwargs(model_config),
@@ -1985,6 +1986,17 @@ class BaseAgent(LogMixin):
         if isinstance(output, list):
             return "\n\n".join(getattr(item, "to_markdown", lambda: str(item))() for item in output)
         return output if isinstance(output, str) else str(output)
+
+    async def _render_tool_output(self, output: Any) -> str:
+        """``_hook_text`` for a tool output, with picture decoding off the event loop.
+
+        A tool that returns pictures renders each one through Pillow, a full
+        decode per image, and this text feeds both the PostToolUse payload and
+        the transcript event.
+        """
+        if isinstance(output, list) and any(isinstance(item, ImageBlock) for item in output):
+            return await asyncio.to_thread(self._hook_text, output)
+        return self._hook_text(output)
 
     async def _blocked_tool_result(
         self,

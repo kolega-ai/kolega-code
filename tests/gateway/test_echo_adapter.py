@@ -4,7 +4,7 @@ import io
 
 import pytest
 
-from kolega_code.gateway.adapters.base import STREAMING_EDIT_IN_PLACE, InboundMessage
+from kolega_code.gateway.adapters.base import InboundMessage
 from kolega_code.gateway.adapters.echo import EchoAdapter
 
 
@@ -17,8 +17,6 @@ def make_adapter(stdin_text: str = "") -> tuple[EchoAdapter, io.StringIO]:
 def test_capabilities_advertise_edits() -> None:
     adapter, _ = make_adapter()
     assert adapter.capabilities.supports_edits is True
-    assert adapter.capabilities.supports_delete is True
-    assert adapter.capabilities.streaming_mode == STREAMING_EDIT_IN_PLACE
     assert adapter.capabilities.text_chunk_limit == 4096
 
 

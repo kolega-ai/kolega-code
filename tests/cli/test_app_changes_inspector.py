@@ -329,8 +329,21 @@ async def test_changes_inspector_header_owns_path_and_counts_body_is_just_diff(
         assert "-old a" in body_text
         assert "+new a" in body_text
 
-        header_text = screen.query_one("#changes_header", Static).render()
-        spans = {str(span.style) for span in getattr(header_text, "spans", [])}
+        header = screen.query_one("#changes_header", Static)
+
+        def header_styles() -> set[str]:
+            return {str(span.style) for span in getattr(header.render(), "spans", [])}
+
+        def header_ready() -> bool:
+            styles = header_styles()
+            return any("green" in style for style in styles) and any("red" in style for style in styles)
+
+        # The header repaints in the flush that follows the diff refresh, so a
+        # widget read right after the settle helper can still hold the mount-time
+        # empty message; CI run 38239463733 hit that on Python 3.11 (attempt 2 on
+        # the same commit passed).
+        await wait_for_layout(pilot, header_ready)
+        spans = header_styles()
         assert any("green" in style for style in spans)
         assert any("red" in style for style in spans)
 

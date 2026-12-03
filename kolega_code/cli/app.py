@@ -1796,6 +1796,12 @@ class KolegaCodeApp(
         if event.button.id == "provider_chatgpt_logout":
             self._settings_logout_chatgpt()
             return
+        if event.button.id == "provider_bedrock_login":
+            await self._settings_login_bedrock()
+            return
+        if event.button.id == "provider_bedrock_logout":
+            self._settings_logout_bedrock()
+            return
         if event.button.id == "provider_remove_api_key":
             self._settings_remove_api_key()
             return
@@ -2796,7 +2802,9 @@ class KolegaCodeApp(
         self.session.compaction = record.compaction
         self._clear_queued_messages()
         archived = await asyncio.to_thread(self._session_recorder.read_archived_background_messages)
-        self._restore_conversation_history([*record.history, *archived], preserve_background=False)
+        restored_history = [*record.history, *archived]
+        await asyncio.to_thread(tui_transcript.precompute_history_thumbnails, restored_history)
+        self._restore_conversation_history(restored_history, preserve_background=False)
         self._add_conversation_entry(
             tui_state.ConversationEntry(
                 kind="system",

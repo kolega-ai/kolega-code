@@ -230,6 +230,31 @@ async def test_paste_clipboard_image_non_vision_warning_not_overwritten(tmp_path
         assert any(e.kind == "system" for e in entries)
 
 
+@pytest.mark.asyncio
+async def test_paste_clipboard_image_over_size_limit_is_not_attached(tmp_path, monkeypatch):
+    """The clipboard path once had no cap, unlike read_image, @mention and /attach <path>."""
+    from kolega_code.utils.images import MAX_IMAGE_BYTES
+
+    app = _make_app(tmp_path, monkeypatch)
+    async with app.run_test():
+        monkeypatch.setattr(app, "agent", _FakeAgent(supports_vision=True))
+
+        async def _fake_read():
+            return (b"\x00" * (MAX_IMAGE_BYTES + 1), "image/png")
+
+        monkeypatch.setattr("kolega_code.cli.clipboard_image.read_clipboard_image", _fake_read)
+
+        hints: list[tuple] = []
+        app._show_composer_hint = lambda text, tone="warning": hints.append((text, tone))
+
+        await app._paste_clipboard_image_worker()
+
+        assert app._pending_image_attachments == []
+        text, tone = hints[-1]
+        assert tone == "warning"
+        assert f"{MAX_IMAGE_BYTES // (1024 * 1024)} MB attach limit" in text
+
+
 # ---------------------------------------------------------------------------
 # /attach slash command — warning on non-vision model
 # ---------------------------------------------------------------------------

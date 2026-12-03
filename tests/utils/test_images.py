@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from kolega_code.utils.images import (
-    ANTHROPIC_MAX_IMAGE_BASE64_BYTES,
+    MAX_IMAGE_BASE64_BYTES,
     MAX_IMAGE_BYTES,
     encode_image_attachment,
     encode_image_file,
@@ -115,12 +115,12 @@ def test_resize_base64_image_returns_fitting_image_unchanged() -> None:
 
 def test_resize_base64_image_constrains_byte_small_image_dimensions() -> None:
     data = _encoded_image(Image.new("RGB", (2_001, 100), "navy"), "PNG")
-    assert len(data) < ANTHROPIC_MAX_IMAGE_BASE64_BYTES
+    assert len(data) < MAX_IMAGE_BASE64_BYTES
 
     result = resize_base64_image_to_limit(
         data,
         "image/png",
-        max_base64_bytes=ANTHROPIC_MAX_IMAGE_BASE64_BYTES,
+        max_base64_bytes=MAX_IMAGE_BASE64_BYTES,
         max_dimension=2_000,
     )
 
@@ -139,7 +139,7 @@ def test_resize_base64_image_returns_dimension_boundary_unchanged() -> None:
     result = resize_base64_image_to_limit(
         data,
         "image/png",
-        max_base64_bytes=ANTHROPIC_MAX_IMAGE_BASE64_BYTES,
+        max_base64_bytes=MAX_IMAGE_BASE64_BYTES,
         max_dimension=2_000,
     )
 
@@ -307,10 +307,10 @@ def test_resize_cached_computes_once_per_image_and_limits(monkeypatch) -> None:
     data = _encoded_image(Image.new("RGB", (2_001, 100), "navy"), "PNG")
 
     first = images_mod.resize_base64_image_to_limit_cached(
-        data, "image/png", max_base64_bytes=ANTHROPIC_MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
+        data, "image/png", max_base64_bytes=MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
     )
     second = images_mod.resize_base64_image_to_limit_cached(
-        data, "image/png", max_base64_bytes=ANTHROPIC_MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
+        data, "image/png", max_base64_bytes=MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
     )
 
     assert len(calls) == 1
@@ -320,7 +320,7 @@ def test_resize_cached_computes_once_per_image_and_limits(monkeypatch) -> None:
 
     # A different dimension cap is a different key and recomputes.
     images_mod.resize_base64_image_to_limit_cached(
-        data, "image/png", max_base64_bytes=ANTHROPIC_MAX_IMAGE_BASE64_BYTES, max_dimension=1_000
+        data, "image/png", max_base64_bytes=MAX_IMAGE_BASE64_BYTES, max_dimension=1_000
     )
     assert len(calls) == 2
 
@@ -339,14 +339,14 @@ def test_resize_cached_reuses_derivative_across_smaller_byte_caps(monkeypatch) -
     data = _encoded_image(Image.new("RGB", (2_001, 100), "navy"), "PNG")
 
     first = images_mod.resize_base64_image_to_limit_cached(
-        data, "image/png", max_base64_bytes=ANTHROPIC_MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
+        data, "image/png", max_base64_bytes=MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
     )
     assert first.resized is True and first.data is not None
     assert len(calls) == 1
 
     # The shared Anthropic cap shrinks slightly as history grows; the stored
     # derivative keeps serving every cap it still fits under.
-    smaller_cap = ANTHROPIC_MAX_IMAGE_BASE64_BYTES // 2
+    smaller_cap = MAX_IMAGE_BASE64_BYTES // 2
     assert len(first.data) <= images_mod._derivative_target_size(smaller_cap)
     reused = images_mod.resize_base64_image_to_limit_cached(
         data, "image/png", max_base64_bytes=smaller_cap, max_dimension=2_000
@@ -415,13 +415,60 @@ def test_resize_cached_evicts_oldest_and_keeps_byte_accounting(monkeypatch) -> N
     b = _encoded_image(Image.new("RGB", (2_001, 100), "maroon"), "PNG")
 
     images_mod.resize_base64_image_to_limit_cached(
-        a, "image/png", max_base64_bytes=ANTHROPIC_MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
+        a, "image/png", max_base64_bytes=MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
     )
     images_mod.resize_base64_image_to_limit_cached(
-        b, "image/png", max_base64_bytes=ANTHROPIC_MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
+        b, "image/png", max_base64_bytes=MAX_IMAGE_BASE64_BYTES, max_dimension=2_000
     )
 
     assert len(images_mod._resize_cache) == 1
     (memo,) = images_mod._resize_cache.values()
     assert memo.derivative_data is not None
     assert images_mod._resize_cache_bytes == len(memo.derivative_data)
+
+
+def test_fit_prices_a_large_image_instead_of_encoding_it_full_size(monkeypatch) -> None:
+    """An oversized photo must not be encoded at full size just to learn that it does not fit."""
+    data = _encoded_image(Image.effect_noise((2_400, 1_800), 96).convert("RGB"), "JPEG")
+    assert len(data) > 256 * 1024
+    encoded_areas: list[int] = []
+    original_save = Image.Image.save
+
+    def recording_save(self, *args, **kwargs):
+        encoded_areas.append(self.width * self.height)
+        return original_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", recording_save)
+
+    result = resize_base64_image_to_limit(data, "image/jpeg", max_base64_bytes=256 * 1024)
+
+    assert result.succeeded
+    assert result.data is not None
+    assert len(result.data) <= 256 * 1024
+    assert 2 <= len(encoded_areas) <= 4, encoded_areas
+    assert max(encoded_areas) < 2_400 * 1_800
+
+
+def test_fit_admits_48_mp_phone_photos() -> None:
+    import kolega_code.utils.images as images_mod
+
+    assert images_mod._IMAGE_RESIZE_MAX_PIXELS >= 8_064 * 6_048
+
+
+def test_fit_does_not_hash_a_capless_image_that_already_fits(monkeypatch) -> None:
+    """Every provider now runs the fit; a fitting picture must cost a length check per request."""
+    import kolega_code.utils.images as images_mod
+
+    images_mod._clear_resize_cache()
+    data = _encoded_image(Image.new("RGB", (4, 4), "navy"), "PNG")
+
+    def must_not_hash(value):
+        raise AssertionError("a fitting image must not be hashed")
+
+    monkeypatch.setattr(images_mod.hashlib, "sha256", must_not_hash)
+
+    result = images_mod.resize_base64_image_to_limit_cached(data, "image/png", max_base64_bytes=len(data))
+
+    assert result.resized is False
+    assert result.data is data
+    assert images_mod._resize_cache == {}

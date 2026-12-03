@@ -86,9 +86,7 @@ class RecordingAdapter(GatewayAdapter):
 
     def __init__(self) -> None:
         super().__init__()
-        self.capabilities = AdapterCapabilities(
-            supports_edits=True, supports_delete=True, supports_inline_buttons=True, text_chunk_limit=4096
-        )
+        self.capabilities = AdapterCapabilities(supports_edits=True, text_chunk_limit=4096)
         self.sent: list[tuple[str, str]] = []
         self.buttons: list[tuple[str, str, list[Any]]] = []
         self.tokens: list[str] = []

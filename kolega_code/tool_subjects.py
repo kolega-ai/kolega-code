@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from kolega_code.security import secrets
 from kolega_code.security.secrets import SECRET_PLACEHOLDER, redact_secrets
 
 if TYPE_CHECKING:
@@ -358,8 +359,8 @@ def _safe_command_parts(text: str, values: tuple[str, ...]) -> str:
     return text
 
 
-def _redact(text: str, values: tuple[str, ...]) -> str:
-    text = redact_secrets(text, extra_values=values, include_environment=True)
+def _redact(text: str, values: tuple[str, ...], *, include_environment: bool = True) -> str:
+    text = redact_secrets(text, extra_values=values, include_environment=include_environment)
     # The shared detector deliberately ignores values shorter than eight
     # characters. Explicitly supplied short secrets still belong off displays.
     short_values = {value for value in values if 0 < len(value) < 8}
@@ -627,10 +628,13 @@ def _replace_token_text(text: str, source_tokens: list[str], replacement_tokens:
 def _safe_command_display(text: str, values: tuple[str, ...]) -> str:
     if not text:
         return ""
-    text = _clean_preserving_layout(_redact(text, values))
+    # Snapshot environment secrets once: the per-token redaction below would
+    # otherwise rebuild the full environment value list for every token.
+    values_with_environment = (*values, *secrets._environment_values())
+    text = _clean_preserving_layout(_redact(text, values_with_environment, include_environment=False))
     if not text.strip():
         return ""
-    text = _redact(text, values)
+    text = _redact(text, values_with_environment, include_environment=False)
     text = _replace_heredoc_bodies(text)
     if not text:
         return ""
@@ -640,6 +644,15 @@ def _safe_command_display(text: str, values: tuple[str, ...]) -> str:
         # just literal redaction: shell quotes can split configured secrets.
         prefix = _safe_command_display(text[: embedded.start()], values)
         return f"{prefix}{SECRET_PLACEHOLDER}"
+    if _SHELL_SPECIAL.search(text) is None and "//" not in text:
+        # Without quoting, shell punctuation, or a URL, shlex returns exactly
+        # str.split() and no token can be rewritten. The whole-text redactions
+        # above already covered every token, so only the sensitive-argument
+        # check can still change the display.
+        if "=" not in text and ":" not in text and "-" not in text:
+            return text
+        if _sensitive_command_index(text.split()) is None:
+            return text
     tokens = _shell_tokens(text, posix=True)
     if tokens is None:
         return ""
@@ -647,9 +660,9 @@ def _safe_command_display(text: str, values: tuple[str, ...]) -> str:
     sensitive_index = _sensitive_command_index(safe_tokens)
     if sensitive_index is not None:
         return _safe_command_display(_prefix_placeholder_from_index(text, tokens, sensitive_index), values)
-    display_tokens = [_redact(token, values) for token in safe_tokens]
+    display_tokens = [_redact(token, values_with_environment, include_environment=False) for token in safe_tokens]
     display = _replace_token_text(text, tokens, display_tokens) if display_tokens != tokens else text
-    display = _redact(display, values)
+    display = _redact(display, values_with_environment, include_environment=False)
     return display if display.strip() else ""
 
 

@@ -26,7 +26,8 @@ from kolega_code.llm.usage import ANTHROPIC_USAGE_PROVIDERS, usage_token_fields
 PROVIDER = "minimax"
 DEFAULT = "MiniMax-M3.1-Flash"
 FRONTIER = {DEFAULT, "MiniMax-M3"}
-M2_FAMILY = {
+# Live 2026-12-03: still listed by /v1/models, but every inference call answers 404.
+RETIRED_M2_FAMILY = {
     "MiniMax-M2.7",
     "MiniMax-M2.7-highspeed",
     "MiniMax-M2.5",
@@ -54,13 +55,17 @@ def test_provider_routes_to_the_anthropic_compatible_endpoint() -> None:
 def test_catalog_registers_every_live_model_with_flash_first() -> None:
     provider = ModelProvider(PROVIDER)
     catalog = _catalog()
-    assert set(catalog) == FRONTIER | M2_FAMILY
+    assert set(catalog) == FRONTIER
     assert next(iter(catalog)) == DEFAULT
     assert PROVIDER_DEFAULT_MODEL[provider] == DEFAULT
     assert PROVIDER_LABELS[provider] == "MiniMax"
     assert [model for _, model in ui_model_options(PROVIDER)] == list(catalog)
     for model in catalog:
         assert model in MODEL_LABELS
+
+
+def test_retired_m2_family_is_not_catalogued() -> None:
+    assert not RETIRED_M2_FAMILY & {(provider, model) for provider, model in MODEL_SPECS}
 
 
 def test_flash_and_m3_have_a_separate_output_allowance() -> None:
@@ -73,19 +78,6 @@ def test_flash_and_m3_have_a_separate_output_allowance() -> None:
         assert specs["input_budget"] == "separate_output_limit", model
         assert resolve_max_input_tokens(specs) == 1048576, model
         assert specs["supports_vision"] is True, model
-
-
-def test_m2_family_budgets_the_shared_combined_window() -> None:
-    # Live: 131236 input + 196608 output accepted; 140136 + 196608 rejected.
-    # The agent always requests the full output cap, so the combined ceiling is
-    # modelled as context_length and the input budget falls out of it.
-    for model in M2_FAMILY:
-        specs = get_model_specs(PROVIDER, model)
-        assert specs["context_length"] == 327680, model
-        assert specs["max_completion_tokens"] == 196608, model
-        assert specs["input_budget"] == "window_minus_output", model
-        assert resolve_max_input_tokens(specs) == 131072, model
-        assert specs["supports_vision"] is False, model
 
 
 def test_every_spec_declares_physical_limits() -> None:
@@ -107,10 +99,9 @@ def test_only_flash_exposes_a_thinking_ladder() -> None:
     from kolega_code.llm.specs import thinking_effort_options
 
     assert thinking_effort_options(PROVIDER, DEFAULT) == ("low", "medium", "high", "xhigh", "max")
-    # M3 never surfaces thinking blocks; M2.x always emits them and ignores the
-    # toggle. Exposing a control that does nothing would mislead the picker.
-    for model in FRONTIER - {DEFAULT} | M2_FAMILY:
-        assert thinking_effort_options(PROVIDER, model) == (), model
+    # M3 never surfaces thinking blocks. Exposing a control that does nothing
+    # would mislead the picker.
+    assert thinking_effort_options(PROVIDER, "MiniMax-M3") == ()
 
 
 def test_flash_thinking_serializes_to_adaptive_effort() -> None:

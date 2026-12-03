@@ -17,10 +17,14 @@ import hashlib
 import io
 import math
 import threading
+import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple, Union
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 # Supported image extensions -> MIME types. These are the common web image
 # formats accepted by all four provider backends (Anthropic, OpenAI, Google,
@@ -37,20 +41,29 @@ IMAGE_MIME_TYPES: Dict[str, str] = {
 # Skip images larger than this to avoid blowing the context budget.
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
-# Anthropic validates the encoded ``source.base64`` field itself, not the
-# decoded image size. A raw image just under 10 MiB may therefore exceed this
-# limit after base64's 4/3 expansion.
-ANTHROPIC_MAX_IMAGE_BASE64_BYTES = 10 * 1024 * 1024
+# Every provider gets images fitted to these budgets: an unfitted phone photo
+# otherwise rides along in every request for the rest of a session, while the
+# models downsample it internally anyway. The values are Anthropic's probed
+# limits, the smallest we have measured. Anthropic validates the encoded
+# ``source.base64`` field itself, not the decoded image size, so a raw image
+# just under 10 MiB can exceed the per-image budget after base64's 4/3
+# expansion, and it rejects standard API requests above 32 MB — the aggregate
+# budget leaves JSON, system prompts, tools, and text history their headroom.
+MAX_IMAGE_BASE64_BYTES = 10 * 1024 * 1024
+MAX_REQUEST_IMAGE_BASE64_BYTES = 24 * 1024 * 1024
 # Anthropic accepts images up to 8,000 px on either axis for ordinary
 # requests. Once the request contains more than 20 images, every image must
 # instead fit within 2,000 x 2,000 px.
 ANTHROPIC_MAX_IMAGE_DIMENSION = 8_000
 ANTHROPIC_MANY_IMAGE_THRESHOLD = 20
 ANTHROPIC_MANY_IMAGE_MAX_DIMENSION = 2_000
-# Anthropic rejects standard API requests above 32 MB. Keep aggregate base64
-# image data at 24 MiB so JSON, system prompts, tools, and text history retain
-# substantial request headroom.
-ANTHROPIC_MAX_REQUEST_IMAGE_BASE64_BYTES = 24 * 1024 * 1024
+# DeepSeek rejects each edge over 8,192 px (HTTP 400 "too large to process"),
+# and over 4,096 px once the request carries 15 or more images. Its other
+# probed limits — 32 MB per image file, a 48 MiB request body answered with an
+# HTML 413 — sit well above the shared byte budgets.
+DEEPSEEK_MAX_IMAGE_DIMENSION = 8_192
+DEEPSEEK_MANY_IMAGE_THRESHOLD = 15
+DEEPSEEK_MANY_IMAGE_MAX_DIMENSION = 4_096
 
 # Leave headroom below the provider's hard boundary when producing a
 # derivative. This avoids repeatedly re-encoding an image for tiny accounting
@@ -58,8 +71,12 @@ ANTHROPIC_MAX_REQUEST_IMAGE_BASE64_BYTES = 24 * 1024 * 1024
 _IMAGE_RESIZE_SAFETY_RATIO = 0.95
 _IMAGE_RESIZE_MAX_ATTEMPTS = 12
 # Bound decoded working memory before Pillow copies/converts a provider
-# derivative. Forty megapixels can already require 160 MiB as RGBA.
-_IMAGE_RESIZE_MAX_PIXELS = 40_000_000
+# derivative. 64 MP covers 48 and 50 MP phone sensors and needs up to 256 MiB
+# as RGBA.
+_IMAGE_RESIZE_MAX_PIXELS = 64_000_000
+# Encoded size is priced on a reduction of roughly this many pixels before the
+# real encode, which would otherwise be a full-size pass that is discarded.
+_IMAGE_PROBE_PIXELS = 1_000_000
 
 # Dark -> light ramp for grayscale ASCII rendering. Index 0 (space) is the
 # darkest pixel; the last char (``@``) is the brightest.
@@ -80,6 +97,33 @@ class ImageResizeResult:
         return self.data is not None and self.media_type is not None
 
 
+def _preshrink_to_budget(
+    image: "Image.Image", encode: Callable[["Image.Image"], bytes], target_size: int
+) -> "Image.Image":
+    """Start the fit loop near its answer instead of at a full-size encode.
+
+    The original was too big for the budget, so a full-size encode is almost
+    always discarded. Encoding a small reduction prices bytes per pixel
+    cheaply; the estimate is deliberately rough — the fit loop still verifies
+    the real encode.
+    """
+    from PIL import Image
+
+    pixels = image.width * image.height
+    if pixels < _IMAGE_PROBE_PIXELS * 4:
+        return image
+    probe = image.reduce(math.isqrt(pixels // _IMAGE_PROBE_PIXELS))
+    try:
+        probe_bytes = len(encode(probe))
+    except Exception:
+        return image
+    estimated = probe_bytes * pixels / (probe.width * probe.height)
+    if estimated <= target_size:
+        return image
+    ratio = max(0.1, math.sqrt(target_size / estimated) * _IMAGE_RESIZE_SAFETY_RATIO)
+    return image.resize((max(1, int(image.width * ratio)), max(1, int(image.height * ratio))), Image.Resampling.LANCZOS)
+
+
 def resize_base64_image_to_limit(
     data: str,
     media_type: str,
@@ -91,7 +135,7 @@ def resize_base64_image_to_limit(
 
     Images already within the byte and optional dimension limits are returned
     byte-for-byte unchanged. Oversized images are decoded and re-encoded as PNG
-    when transparency must be retained, or optimized JPEG otherwise.
+    when transparency must be retained, or JPEG otherwise.
     Dimensions are reduced proportionally to the requested maximum first, then
     iteratively until the payload has a safety margin below the provider limit.
     Animated images use their first frame for the ephemeral provider copy.
@@ -158,17 +202,25 @@ def resize_base64_image_to_limit(
             error=f"Could not fit image below the {max_base64_bytes}-byte base64 limit",
         )
 
-    for _ in range(_IMAGE_RESIZE_MAX_ATTEMPTS):
+    def encode(current) -> bytes:
         output = io.BytesIO()
+        if output_format == "PNG":
+            current.save(output, format=output_format, optimize=True, compress_level=9)
+        else:
+            # optimize+progressive made the file ~12% smaller and the encode ~7x
+            # slower, and a JPEG encode holds the GIL for its whole duration.
+            current.save(output, format=output_format, quality=90)
+        return output.getvalue()
+
+    if encoded_size > target_size:
+        image = _preshrink_to_budget(image, encode, target_size)
+
+    for _ in range(_IMAGE_RESIZE_MAX_ATTEMPTS):
         try:
-            if output_format == "PNG":
-                image.save(output, format=output_format, optimize=True, compress_level=9)
-            else:
-                image.save(output, format=output_format, quality=90, optimize=True, progressive=True)
+            derivative = base64.b64encode(encode(image)).decode("ascii")
         except Exception as exc:
             return ImageResizeResult(None, None, resized=False, error=f"Could not encode resized image: {exc}")
 
-        derivative = base64.b64encode(output.getvalue()).decode("ascii")
         if len(derivative) <= target_size:
             return ImageResizeResult(derivative, output_media_type, resized=True)
 
@@ -201,9 +253,9 @@ def resize_base64_image_to_limit(
 # same screenshot would otherwise be decoded and re-encoded once per request
 # for the rest of the session (multiplied by concurrent sub-agents). Memoize
 # per (content, dimension cap) rather than per exact byte cap: the shared
-# Anthropic byte cap shrinks a few percent every time a new screenshot lands
-# in history, and an exact-cap key would re-encode the entire history on each
-# shift. A stored derivative keeps serving every cap it still fits under (the
+# byte cap shrinks a few percent every time a new screenshot lands in history,
+# and an exact-cap key would re-encode the entire history on each shift. A
+# stored derivative keeps serving every cap it still fits under (the
 # resize safety ratio provides the hysteresis); byte-fit of unchanged images
 # is a plain length check against the memoized dimensions-fit verdict. The
 # byte budget only counts stored derivatives; the entry cap bounds the rest.
@@ -258,6 +310,10 @@ def resize_base64_image_to_limit_cached(
     Concurrent misses for the same image may duplicate work; the last result
     wins.
     """
+    # The uncached fit's cheap verdict, before the key prices a hash of the
+    # payload: without a dimension cap a fitting image needs no decoding.
+    if max_dimension is None and len(data) <= max_base64_bytes:
+        return ImageResizeResult(data, media_type, resized=False)
     key = (
         hashlib.sha256(data.encode("utf-8", "surrogatepass")).hexdigest(),
         media_type,
@@ -373,23 +429,62 @@ def encode_image_file(path: Union[str, Path]) -> Optional[Dict[str, Any]]:
     return encode_image_attachment(data, media_type, path=str(path))
 
 
+# A thumbnail is rendered when a picture arrives and again on every restore
+# from history, and each render decodes the whole picture. Key the memo on the
+# payload's length and str hash rather than the payload itself so it never pins
+# the base64; the hash is cached on the str object, so a restore that re-parses
+# the same history strings pays for it once.
+_THUMBNAIL_CACHE_MAX_ENTRIES = 256
+_thumbnail_cache: "OrderedDict[Tuple[str, int, int, int, int], str]" = OrderedDict()
+_thumbnail_cache_lock = threading.Lock()
+
+
+def _clear_thumbnail_cache() -> None:
+    """Reset the thumbnail memo (test isolation)."""
+    with _thumbnail_cache_lock:
+        _thumbnail_cache.clear()
+
+
 def ascii_thumbnail_from_base64(data: str, media_type: str, *, width: int = 40, height: int = 20) -> str:
     """Render a grayscale ASCII-art thumbnail from a base64-encoded image.
 
     Decodes the image with Pillow, converts to grayscale, downsamples to
     ``width`` x ``height``, and maps each pixel's brightness to a character
-    in ``_ASCII_RAMP`` (dark = space, light = ``@``).
+    in ``_ASCII_RAMP`` (dark = space, light = ``@``). Results are memoized per
+    payload.
 
     Returns the multi-line ASCII string. If the image cannot be decoded
-    (corrupt data, unsupported format, etc.), returns a short placeholder
-    string instead of raising — a malformed image must never crash the TUI.
+    (corrupt data, unsupported format, too many pixels to decode safely), returns a short
+    placeholder string instead of raising — a malformed image must never crash the TUI.
     """
+    key = (media_type, width, height, len(data), hash(data))
+    with _thumbnail_cache_lock:
+        cached = _thumbnail_cache.get(key)
+        if cached is not None:
+            _thumbnail_cache.move_to_end(key)
+            return cached
+    rendered = _render_ascii_thumbnail(data, media_type, width, height)
+    with _thumbnail_cache_lock:
+        _thumbnail_cache[key] = rendered
+        _thumbnail_cache.move_to_end(key)
+        while len(_thumbnail_cache) > _THUMBNAIL_CACHE_MAX_ENTRIES:
+            _thumbnail_cache.popitem(last=False)
+    return rendered
+
+
+def _render_ascii_thumbnail(data: str, media_type: str, width: int, height: int) -> str:
     from PIL import Image
 
     try:
-        raw = base64.b64decode(data)
-        img = Image.open(io.BytesIO(raw))
-        img = img.convert("L").resize((width, height), Image.Resampling.LANCZOS)
+        with warnings.catch_warnings():
+            # The pixel cap below is the decision the bomb warning asks for.
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(base64.b64decode(data))) as opened:
+                if opened.width * opened.height > _IMAGE_RESIZE_MAX_PIXELS:
+                    return f"[Image — {media_type} — {opened.width}x{opened.height} is too large to preview]"
+                # libjpeg decodes at 1/2…1/8 scale, which is all a thumbnail needs.
+                opened.draft("L", (width, height))
+                img = opened.convert("L").resize((width, height), Image.Resampling.LANCZOS)
     except Exception:
         return f"[Image — {media_type} — could not render preview]"
 

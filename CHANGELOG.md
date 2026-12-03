@@ -6,6 +6,92 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+### Security
+
+- Updated `lxml-html-clean` to 0.4.7 to address HTML Cleaner XSS advisories
+  (CVE-2026-141555 / GHSA-vfhw-gfwp-vxfj and CVE-2026-141556 /
+  GHSA-5gvf-7wqf-r4cv).
+
+### Added
+
+- **Amazon Bedrock provider (`bedrock`).** Claude, OpenAI GPT, Amazon Nova and
+  the open-weight families on Bedrock through its Converse API, with tool
+  calling, streaming, prompt caching and thinking replay, and no AWS SDK
+  dependency. The catalog is generated from AWS's published API compatibility
+  table (84 models, 18 featured; serverless models only, never Bedrock
+  Marketplace); each model's limits come from its own model card and nothing is
+  borrowed from a sibling. A region is required (`AWS_REGION`). Credentials
+  resolve per request in this order: a Bedrock API key
+  (`AWS_BEARER_TOKEN_BEDROCK`), `/login bedrock` (IAM Identity Center
+  device-code sign-in, exchanged for short-lived SigV4-signed role credentials),
+  AWS access keys from the environment, or a static `~/.aws/credentials`
+  profile. Settings → Providers gains an AWS region field and a "Sign in with
+  AWS" button; the Cloudflare account-ID field and these share one editor.
+  `kolega-code models refresh --provider bedrock` is keyless. Pricing shows as
+  unverified: Bedrock rates are regional and billed through AWS Marketplace.
+
+### Changed
+
+- **MiniMax catalog.** The M2 generation (`MiniMax-M2.7`, `M2.5`, `M2.1`, `M2`
+  and their `-highspeed` variants) has been retired by MiniMax — every id now
+  answers 404 even though `/v1/models` still lists it — so it is no longer
+  catalogued. `MiniMax-M3.1-Flash` (the default) and `MiniMax-M3` remain.
+- **Cloudflare Workers AI catalog.** Cloudflare retired GLM-5.3 Flash,
+  GLM-5.2, Kimi K2.7 Code and K2.6, DeepSeek V4 Pro and Nemotron 3 120B A12B
+  on 2026-11-20 (every id now answers HTTP 410), so they are no longer
+  catalogued. `@cf/thinkingmachines/inkling-2-small` (1M context, vision, tool
+  calling, effort `none` through `max`) is added as the first curated Inkling
+  model.
+- **Mistral Large 4 always reasons.** Mistral removed its `none` reasoning
+  level, so `mistral-large-4` and `mistral-large-4-0` now offer `low`,
+  `medium` and `high` (default `high`) instead of failing every request that
+  sent the old default. `mistral-large-latest`, which Mistral now resolves to
+  Large 4, picks up the same ladder along with Large 4's 1M window and pricing.
+
+### Fixed
+
+- Bedrock API keys (`ABSK…`) are redacted from exports, logs and tool output.
+- No test can open a real browser anymore: the suite refuses `webbrowser.open`
+  and fails the offending test. Two AWS sign-in tests had been opening the
+  verification URL on the machine running the tests.
+- Live Tinker and ChatGPT tests skip with a clear reason, instead of failing,
+  when the optional `[tinker]` extra is not installed or the stored ChatGPT
+  sign-in can no longer refresh.
+
+## 0.60.0 - 2026-12-02
+
+### Changed
+
+- **Large images are downscaled before they are sent, on every provider.** A
+  picture over the request budget (10 MiB once encoded) goes to the model as a
+  downscaled copy instead of the original, as Anthropic already did, and each
+  provider's pixel limits are honored too (Anthropic 8,000 px; DeepSeek 8,192 px,
+  or 4,096 px from the 15th image on). Session history keeps the original. On
+  DeepSeek, two large phone photos used to push every later request over the
+  provider's 48 MiB limit. Clipboard and data-URI pastes over 20 MB are now
+  declined with a hint, the same limit `read_image`, `@mention` and
+  `/attach <path>` already applied.
+
+- **Command displays render faster.** Terminal command titles skip needless
+  shell parsing, token sanitizing and environment re-scanning; a long plain
+  command drops from about 10 ms to 1.5 ms with identical output.
+
+- **OpenRouter model catalog refreshed** (2026-12-01): 292 tool-capable models,
+  21 featured. `google/gemini-3.8-flash` and `google/gemini-4-neon` are now
+  featured; `google/gemini-4-carbon` and `xiaomi/mimo-v2.6-flash` are not
+  (7 models added, 12 removed in total).
+
+### Fixed
+
+- **Large pictures no longer freeze the interface.** An image read by a tool
+  was decoded twice on the UI thread and again on every transcript restore; it
+  is now rendered once off the UI thread and memoized. Downscaling prices a
+  small probe instead of a discarded full-size encode, and 48 MP phone photos
+  are downscaled instead of being silently replaced by a placeholder.
+
+- **A provider's "request too large" response (HTTP 413) now reads as a clear
+  error** instead of echoing the gateway's HTML page.
+
 ## 0.59.0 - 2026-11-29
 
 ### Added

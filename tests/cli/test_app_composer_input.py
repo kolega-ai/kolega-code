@@ -417,6 +417,49 @@ async def test_textual_app_composer_paste_image_file_path_still_attaches(
 
 
 @pytest.mark.asyncio
+async def test_textual_app_composer_paste_oversized_data_uri_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pasted data-URI over the attach limit is neither attached nor dumped into the composer."""
+    import base64
+
+    pytest.importorskip("textual")
+
+    from textual import events
+
+    from kolega_code.cli.app import KolegaCodeApp
+    from kolega_code.cli.tui.widgets import ChatComposer
+    from kolega_code.utils.images import MAX_IMAGE_BYTES
+
+    install_fake_agents(monkeypatch)
+
+    project = tmp_path / "project"
+    project.mkdir()
+    config = build_test_config(project)
+    store = SessionStore(tmp_path / "state")
+    session = store.create(project, "code", config_summary(config))
+    app = KolegaCodeApp(project_path=project, config=config, mode="code", store=store, session=session)
+
+    async with app.run_test():
+        composer = app.query_one("#composer", ChatComposer)
+        composer.focus()
+        hints: list[tuple] = []
+        app._show_composer_hint = lambda text, tone="warning": hints.append((text, tone))
+
+        # base64 is 4/3 of the raw bytes, so this decodes to just over the limit.
+        oversized = "data:image/png;base64," + "A" * (MAX_IMAGE_BYTES * 4 // 3 + 8)
+        await composer.on_paste(events.Paste(oversized))
+
+        assert app._pending_image_attachments == []
+        assert composer.text == ""
+        assert hints and "attach limit" in hints[-1][0]
+
+        fitting = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32).decode("ascii")
+        await composer.on_paste(events.Paste(fitting))
+        assert [a["path"] for a in app._pending_image_attachments] == ["pasted-data-uri"]
+
+
+@pytest.mark.asyncio
 async def test_textual_app_composer_auto_grows_caps_and_shrinks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

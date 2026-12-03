@@ -191,6 +191,7 @@ Supported model providers:
 - Kimi Coding Plan
 - Ollama Cloud
 - Cloudflare Workers AI
+- Amazon Bedrock (Claude, GPT, Nova and open-weight models through the Converse API; API key, AWS credentials, or `/login bedrock`)
 - local Llama
 
 With a paid **ChatGPT** plan (Plus, Pro, or Business), `/login chatgpt` runs

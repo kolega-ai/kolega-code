@@ -23,6 +23,7 @@ from .cloudflare_workers_ai import CLOUDFLARE_WORKERS_AI_SPECS
 from .openrouter import OPENROUTER_SPECS
 from .vercel_ai_gateway import VERCEL_AI_GATEWAY_SPECS
 from .refuseless import REFUSELESS_SPECS
+from .bedrock import BEDROCK_SPECS
 
 # Dictionary mapping (provider, model_name) to model specifications.
 # Each entry contains context_length (maximum input tokens), max_completion_tokens,
@@ -63,6 +64,8 @@ MODEL_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
     # ``featured`` so pickers stay short.
     **OPENROUTER_SPECS,
     **VERCEL_AI_GATEWAY_SPECS,
+    # Generated from AWS's API compatibility table; see specs/bedrock_catalog.py.
+    **BEDROCK_SPECS,
 }
 
 # Wildcard spec templates: fallback specs for uncatalogued, per-user model

@@ -60,8 +60,16 @@ def test_mistral_thinking_and_vision_selectors_follow_native_capabilities() -> N
         option = get_ui_model("mistral", model)
         assert option is not None
         # Large 3 and the Ministral/Codestral families expose no native effort
-        # control; the effort selector must follow the catalog, not the id.
-        if get_model_specs("mistral", model).get("thinking_effort"):
+        # control, and Large 4 lost its "none" level; the effort selector must
+        # follow the catalog, not the id.
+        if model in {"mistral-large-4", "mistral-large-4-0", "mistral-large-latest"}:
+            assert ui_thinking_effort_options("mistral", model) == [
+                ("Low", "low"),
+                ("Medium", "medium"),
+                ("High", "high"),
+            ]
+            assert option.default_thinking_effort == "high"
+        elif get_model_specs("mistral", model).get("thinking_effort"):
             assert ui_thinking_effort_options("mistral", model) == [("None", "none"), ("High", "high")]
             assert option.default_thinking_effort == "none"
         else:

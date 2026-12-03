@@ -50,6 +50,7 @@ async def test_model_connection(
     base_url: Optional[str] = None,
     api_style: Optional[str] = None,
     default_headers: Optional[Mapping[str, str]] = None,
+    region: Optional[str] = None,
 ) -> ModelConnectionResult:
     """Send a tiny no-tool prompt through one provider/model pair.
 
@@ -81,6 +82,8 @@ async def test_model_connection(
             factory_kwargs["api_style"] = api_style
         if default_headers:
             factory_kwargs["default_headers"] = dict(default_headers)
+        if region:
+            factory_kwargs["region"] = region
         client = client_factory(**factory_kwargs)
         messages = MessageHistory([Message(role="user", content=[TextBlock(text="Reply with OK.")])])
         await asyncio.wait_for(

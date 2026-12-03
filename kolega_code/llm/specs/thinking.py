@@ -58,6 +58,17 @@ def build_thinking_request_params(provider: str, model_name: str, effort: Option
             "output_config": {"effort": normalized},
         }
 
+    if spec.mode == "bedrock_converse_effort":
+        # Converse's first-class effort knob. Claude additionally needs thinking enabled
+        # through the model-native passthrough, since effort is capped at "high" while
+        # thinking is disabled.
+        if normalized == "none":
+            return {"additionalModelRequestFields": {"thinking": {"type": "disabled"}}}
+        params: Dict[str, Any] = {"outputConfig": {"effort": normalized}}
+        if get_model_specs(provider, model_name).get("bedrock_family") == "anthropic":
+            params["additionalModelRequestFields"] = {"thinking": {"type": "adaptive"}}
+        return params
+
     if spec.mode == "tinker_effort":
         # Thinking Machines (Tinker) Anthropic-compatible endpoint: effort rides
         # in the Tinker-specific output_config.effort field ("low".."max"; "max"

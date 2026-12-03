@@ -1642,7 +1642,7 @@ def known_secret_values(
     for token in (settings.oauth_tokens or {}).values():
         if not isinstance(token, dict):
             continue
-        for key in ("access_token", "refresh_token", "id_token"):
+        for key in ("access_token", "refresh_token", "id_token", "client_secret"):
             value = token.get(key)
             if value:
                 values.append(str(value))

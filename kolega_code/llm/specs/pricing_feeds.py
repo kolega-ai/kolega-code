@@ -15,6 +15,7 @@ VERCEL_AI_GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/models"
 TINKER_URL = "https://tinker-docs.thinkingmachines.ai/tinker/models.json"
 PERPLEXITY_URL = "https://docs.perplexity.ai/docs/agent-api/models"
 CLOUDFLARE_URL = "https://developers.cloudflare.com/workers-ai/platform/pricing/"
+BEDROCK_URL = "https://aws.amazon.com/bedrock/pricing/"
 OLLAMA_URL = "https://ollama.com/pricing"
 _TINKER_RETIRED = {
     "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
@@ -429,7 +430,7 @@ def reviewed_pricing(provider: str, model: str) -> dict[str, Any]:
     record = _bundled_pricing(provider, model)
     if record is not None:
         return record
-    urls = {"ollama_cloud": OLLAMA_URL, "cloudflare_workers_ai": CLOUDFLARE_URL}
+    urls = {"ollama_cloud": OLLAMA_URL, "cloudflare_workers_ai": CLOUDFLARE_URL, "bedrock": BEDROCK_URL}
     return _record(
         provider,
         model,
