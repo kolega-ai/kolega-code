@@ -838,6 +838,9 @@ def test_bundled_catalog_structural_invariants() -> None:
         validate_model_spec(spec)
         assert spec["bedrock_card"].startswith("model-card-") and spec["bedrock_card"].endswith(".md")
         assert spec["bedrock_lifecycle"] in ("Active", "Legacy")
+        cache_points = spec.get("bedrock_cache_points")
+        assert isinstance(cache_points, list)
+        assert set(cache_points) <= {"system", "messages", "tools"}
         assert spec["pricing"]["provider"] == "bedrock" and spec["pricing"]["model"] == model
         assert spec["default_temperature"] == 1.0
         if spec["bedrock_family"] == "openai":

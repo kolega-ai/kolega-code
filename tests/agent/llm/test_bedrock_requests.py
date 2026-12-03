@@ -386,6 +386,95 @@ async def test_generate_respects_bedrock_cache_points_per_field(
     assert any("cachePoint" in block for block in body["toolConfig"]["tools"]) is expect_tools
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "detail", "use_stream"),
+    [
+        (400, "This model doesn't support the cachePoint field. Remove cachePoint and try again.", False),
+        (403, "You invoked an unsupported model or your request did not allow prompt caching.", True),
+    ],
+)
+async def test_cache_point_rejection_retries_without_cache_points_and_remembers(
+    monkeypatch: pytest.MonkeyPatch, status: int, detail: str, use_stream: bool
+) -> None:
+    model = "vendor.new-uncached-model"
+    _catalog(
+        monkeypatch,
+        model=model,
+        bedrock_family="anthropic",
+        cache_ttl_1h=False,
+        bedrock_cache_points=["system", "messages", "tools"],
+    )
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(status, json={"message": detail})
+        return _stream_response() if use_stream else _json_response(converse_response())
+
+    provider = _provider(handler)
+    system = Message(role="system", content=[TextBlock(text="sys", cache_checkpoint=True)])
+    messages = MessageHistory([Message(role="user", content=[TextBlock(text="hi", cache_checkpoint=True)])])
+    marked_tool = ToolDefinition(
+        name="read",
+        description="Read a file",
+        parameters=[],
+        input_schema={"type": "object", "properties": {}},
+        cache_checkpoint=True,
+    )
+    params = GenerationParams(tools=[marked_tool])
+
+    if use_stream:
+        stream = await provider.stream(messages, system, params, model=model)
+        async with stream:
+            async for _ in stream:
+                pass
+            first = await stream.get_final_message()
+        assert first.get_text_content() == "Hello"
+    else:
+        first = await provider.generate(messages, system, params, model=model)
+        assert first.get_text_content() == "hi"
+
+    assert len(seen) == 2
+    first_body = json.loads(seen[0].content)
+    retry_body = json.loads(seen[1].content)
+    assert any("cachePoint" in b for b in first_body["toolConfig"]["tools"])
+    assert not any("cachePoint" in b for b in retry_body["system"])
+    assert not any("cachePoint" in b for b in retry_body["messages"][0]["content"])
+    assert not any("cachePoint" in b for b in retry_body["toolConfig"]["tools"])
+
+    # Subsequent calls skip cachePoint on the first attempt without an extra round-trip.
+    if use_stream:
+        stream2 = await provider.stream(messages, system, params, model=model)
+        async with stream2:
+            async for _ in stream2:
+                pass
+    else:
+        await provider.generate(messages, system, params, model=model)
+    assert len(seen) == 3
+    third_body = json.loads(seen[2].content)
+    assert not any("cachePoint" in b for b in third_body["system"])
+    assert not any("cachePoint" in b for b in third_body["messages"][0]["content"])
+    assert not any("cachePoint" in b for b in third_body["toolConfig"]["tools"])
+
+
+@pytest.mark.asyncio
+async def test_unrelated_400_without_cache_points_does_not_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = "vendor.plain-model"
+    _catalog(monkeypatch, model=model, bedrock_family="deepseek", bedrock_cache_points=[])
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(400, json={"message": "This model doesn't support the cachePoint field."})
+
+    provider = _provider(handler)
+    with pytest.raises(LLMInvalidRequestError):
+        await provider.generate(MESSAGES, SYSTEM, None, model=model)
+    assert len(seen) == 1
+
+
 # ---------------------------------------------------------------- generate
 
 
