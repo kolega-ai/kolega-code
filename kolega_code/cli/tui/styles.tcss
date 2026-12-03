@@ -556,7 +556,8 @@ SettingsScreen #provider_list {
 
 ConfirmDiscardSettingsScreen,
 ConfirmSettingsActionScreen,
-ConfirmMCPDraftScreen {
+ConfirmMCPDraftScreen,
+SelectAwsRoleScreen {
     align: center middle;
     background: $background 80%;
 }
@@ -574,21 +575,30 @@ ConfirmMCPDraftScreen {
 
 #settings_discard_title,
 #mcp_draft_title,
-#settings_action_title {
+#settings_action_title,
+#aws_role_title {
     height: auto;
     text-style: bold;
 }
 
 #settings_discard_copy,
 #mcp_draft_copy,
-#settings_action_copy {
+#settings_action_copy,
+#aws_role_copy {
     height: auto;
+    margin-top: 1;
+}
+
+#aws_role_list {
+    height: auto;
+    max-height: 12;
     margin-top: 1;
 }
 
 #settings_discard_actions,
 #mcp_draft_actions,
 #settings_action_buttons,
+#aws_role_buttons,
 #onboarding_actions {
     height: auto;
     margin-top: 1;
@@ -598,6 +608,7 @@ ConfirmMCPDraftScreen {
 #settings_discard_actions Button,
 #mcp_draft_actions Button,
 #settings_action_buttons Button,
+#aws_role_buttons Button,
 #onboarding_actions Button {
     width: auto;
     min-width: 12;

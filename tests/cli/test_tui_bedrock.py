@@ -435,6 +435,72 @@ async def test_onboarding_bedrock_login_displays_url_and_code_together(
     assert "shows this code: WXYZ-1234" in seen_status[0]
 
 
+@pytest.mark.asyncio
+async def test_settings_sign_in_with_aws_picks_from_multiple_account_roles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_cli_env: None
+) -> None:
+    import asyncio
+
+    pytest.importorskip("textual")
+    from textual.widgets import Input, OptionList
+
+    from kolega_code.cli.tui.settings_screen import SelectAwsRoleScreen
+
+    app, _ = _configured_app(tmp_path, monkeypatch)
+
+    async def fake_flow(
+        start_url: str,
+        sso_region: str,
+        *,
+        on_url: Any,
+        on_user_code: Any,
+        select_account_role: Any = None,
+        **_kwargs: Any,
+    ) -> AwsSsoTokens:
+        assert (start_url, sso_region) == ("https://d-fake.awsapps.com/start", "eu-west-2")
+        assert select_account_role is not None
+        on_url("https://device.sso.eu-west-2.amazonaws.com/")
+        on_user_code("ABCD-EFGH")
+        chosen = await select_account_role(
+            [
+                SsoAccountRole("111111111111", "Dev", "ReadOnly"),
+                SsoAccountRole("222222222222", "Prod", "AdminAccess"),
+            ]
+        )
+        return _tokens(account_id=chosen.account_id, account_name=chosen.account_name, role_name=chosen.role_name)
+
+    monkeypatch.setattr("kolega_code.cli.tui.settings_panel.run_sso_login_flow", fake_flow)
+
+    async with app.run_test(size=(100, 40)) as pilot:
+        screen = await _open_settings(pilot, app, "providers")
+        await _highlight(screen, pilot, PROVIDER)
+        screen.query_one("#provider_bedrock_start_url", Input).value = "https://d-fake.awsapps.com/start"
+        screen.query_one("#provider_bedrock_sso_region", Input).value = "eu-west-2"
+        await pilot.pause()
+
+        login_task = asyncio.create_task(app._settings_login_bedrock())
+        await wait_for_layout(pilot, lambda: isinstance(app.screen, SelectAwsRoleScreen))
+        role_list = app.screen.query_one("#aws_role_list", OptionList)
+        role_list.highlighted = 1
+        await pilot.press("enter")
+        await login_task
+
+        staged = screen.pending_oauth_tokens[PROVIDER]
+        assert (staged["account_id"], staged["account_name"], staged["role_name"]) == (
+            "222222222222",
+            "Prod",
+            "AdminAccess",
+        )
+        assert "Prod/AdminAccess" in str(screen.query_one("#provider_credential_status").render())
+
+        # Cancelling the modal re-enables the button and reports the cancellation cleanly.
+        cancel_task = asyncio.create_task(app._settings_login_bedrock())
+        await wait_for_layout(pilot, lambda: isinstance(app.screen, SelectAwsRoleScreen))
+        await pilot.press("escape")
+        await cancel_task
+        assert "No AWS account or role was chosen." in str(screen.query_one("#provider_credential_status").render())
+
+
 async def _wait_until(predicate: Any, *, timeout: float = 10.0) -> None:
     import asyncio
 
