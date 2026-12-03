@@ -705,8 +705,26 @@ def test_spec_json_round_trip_keeps_bedrock_facts_and_thinking() -> None:
     restored = catalog.spec_from_jsonable(payload)
     assert restored == spec
     assert restored["thinking_effort"] == spec["thinking_effort"]
-    for key in ("bedrock_profiles", "bedrock_family", "bedrock_lifecycle", "bedrock_card", "cache_ttl_1h"):
+    for key in (
+        "bedrock_profiles",
+        "bedrock_family",
+        "bedrock_lifecycle",
+        "bedrock_card",
+        "cache_ttl_1h",
+        "bedrock_cache_points",
+    ):
         assert restored[key] == spec[key]
+    assert restored["bedrock_cache_points"] == ["system", "messages", "tools"]
+    assert _entries({NOVA_2_LITE: _fixture(NOVA_2_LITE)})["amazon.nova-2-lite-v1:0"]["bedrock_cache_points"] == [
+        "system",
+        "messages",
+    ]
+    assert _entries({GPT_56_SOL: _fixture(GPT_56_SOL)})["openai.gpt-5.6-sol"]["bedrock_cache_points"] == [
+        "system",
+        "messages",
+    ]
+    assert _entries({GPT_OSS_120B: _fixture(GPT_OSS_120B)})["openai.gpt-oss-120b-1:0"]["bedrock_cache_points"] == []
+    assert _entries({DEEPSEEK_V3_2: _fixture(DEEPSEEK_V3_2)})["deepseek.v3.2"]["bedrock_cache_points"] == []
     assert "thinking_effort" not in catalog.spec_from_jsonable(
         catalog.spec_to_jsonable(_entries({DEEPSEEK_V3_2: _fixture(DEEPSEEK_V3_2)})["deepseek.v3.2"])
     )

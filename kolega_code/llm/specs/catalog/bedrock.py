@@ -72,6 +72,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-opus-5.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-sonnet-5"): {
         "context_length": 1000000,
@@ -121,6 +122,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-sonnet-5.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-fable-5-2"): {
         "context_length": 1000000,
@@ -162,6 +164,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-fable-5-2.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-opus-5-5"): {
         "context_length": 1000000,
@@ -211,6 +214,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-opus-5-5.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-sonnet-5-5"): {
         "context_length": 1000000,
@@ -260,6 +264,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-sonnet-5-5.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-haiku-5-5"): {
         "context_length": 1000000,
@@ -310,6 +315,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-haiku-5-5.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "openai.gpt-6.1-sol"): {
         "context_length": 1000000,
@@ -352,6 +358,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-6-1-sol.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
         "supports_temperature": False,
     },
     ("bedrock", "openai.gpt-6-sol"): {
@@ -395,6 +402,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-6-sol.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
         "supports_temperature": False,
     },
     ("bedrock", "openai.gpt-5.6-sol"): {
@@ -438,6 +446,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-56-sol.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
         "supports_temperature": False,
     },
     ("bedrock", "amazon.ergo-1.0"): {
@@ -475,6 +484,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-amazon-ergo-1-0.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
         "supports_temperature": False,
     },
     ("bedrock", "amazon.nova-2-lite-v1:0"): {
@@ -520,6 +530,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-amazon-nova-2-lite.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
     },
     ("bedrock", "openai.gpt-oss-120b-1:0"): {
         "context_length": 128000,
@@ -562,6 +573,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-oss-120b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "openai.gpt-oss-20b-1:0"): {
         "context_length": 128000,
@@ -604,6 +616,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-oss-20b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "deepseek.v3.2"): {
         "context_length": 164000,
@@ -640,6 +653,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-deepseek-deepseek-v3-2.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "qwen.qwen3-coder-next"): {
         "context_length": 256000,
@@ -676,6 +690,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-qwen-qwen3-coder-next.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "zai.glm-5.3"): {
         "context_length": 1000000,
@@ -717,6 +732,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-zai-glm-5-3.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "zai.glm-5"): {
         "context_length": 200000,
@@ -749,6 +765,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-zai-glm-5.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "xai.grok-4.7"): {
         "context_length": 524288,
@@ -790,6 +807,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-xai-grok-4-7.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
         "supports_temperature": False,
     },
     ("bedrock", "minimax.minimax-m2.5"): {
@@ -827,6 +845,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-minimax-minimax-m2-5.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "ai21.jamba-1-5-large-v1:0"): {
         "context_length": 256000,
@@ -862,6 +881,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-ai21-labs-jamba-1-5-large.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "ai21.jamba-1-5-mini-v1:0"): {
         "context_length": 256000,
@@ -897,6 +917,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-ai21-labs-jamba-1-5-mini.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "amazon.nova-lite-v1:0"): {
         "context_length": 300000,
@@ -940,6 +961,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-amazon-nova-lite.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
     },
     ("bedrock", "amazon.nova-micro-v1:0"): {
         "context_length": 128000,
@@ -975,6 +997,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-amazon-nova-micro.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
     },
     ("bedrock", "amazon.nova-pro-v1:0"): {
         "context_length": 300000,
@@ -1013,6 +1036,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-amazon-nova-pro.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
     },
     ("bedrock", "anthropic.claude-fable-5"): {
         "context_length": 1000000,
@@ -1053,6 +1077,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-fable-5.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-fable-5-1"): {
         "context_length": 1000000,
@@ -1093,6 +1118,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-fable-5-1.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-mythos-5-1"): {
         "context_length": 1000000,
@@ -1133,6 +1159,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-mythos-5-1.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-mythos-5-2"): {
         "context_length": 1000000,
@@ -1173,6 +1200,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-mythos-5-2.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-opus-4-1-20250805-v1:0"): {
         "context_length": 200000,
@@ -1208,6 +1236,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-anthropic-claude-opus-4-1.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-opus-4-5-20251101-v1:0"): {
         "context_length": 200000,
@@ -1246,6 +1275,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-anthropic-claude-opus-4-5.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-opus-4-6-v1"): {
         "context_length": 1000000,
@@ -1293,6 +1323,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-opus-4-6.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-opus-4-7"): {
         "context_length": 1000000,
@@ -1341,6 +1372,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-opus-4-7.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-opus-4-8"): {
         "context_length": 1000000,
@@ -1389,6 +1421,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-opus-4-8.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-sonnet-4-5-20250929-v1:0"): {
         "context_length": 200000,
@@ -1432,6 +1465,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-anthropic-claude-sonnet-4-5.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "anthropic.claude-sonnet-4-6"): {
         "context_length": 1000000,
@@ -1480,6 +1514,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-sonnet-4-6.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "deepseek.r1-v1:0"): {
         "context_length": 128000,
@@ -1515,6 +1550,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-deepseek-deepseek-r1.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "deepseek.v3-v1:0"): {
         "context_length": 128000,
@@ -1550,6 +1586,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-deepseek-deepseek-v3-1.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "global.anthropic.claude-haiku-4-5-20251001-v1:0"): {
         "context_length": 200000,
@@ -1594,6 +1631,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-anthropic-claude-haiku-4-5.md",
         "cache_ttl_1h": True,
+        "bedrock_cache_points": ["system", "messages", "tools"],
     },
     ("bedrock", "google.gemma-3-12b-it"): {
         "context_length": 128000,
@@ -1629,6 +1667,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-google-gemma-3-12b-it.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "google.gemma-3-27b-it"): {
         "context_length": 128000,
@@ -1664,6 +1703,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-google-gemma-3-27b-pt.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "google.gemma-3-4b-it"): {
         "context_length": 128000,
@@ -1699,6 +1739,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-google-gemma-3-4b-it.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "meta.llama3-1-70b-instruct-v1:0"): {
         "context_length": 128000,
@@ -1734,6 +1775,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-meta-llama-3-1-70b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "meta.llama3-1-8b-instruct-v1:0"): {
         "context_length": 128000,
@@ -1769,6 +1811,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-meta-llama-3-1-8b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "meta.llama3-3-70b-instruct-v1:0"): {
         "context_length": 128000,
@@ -1804,6 +1847,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-meta-llama-3-3-70b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "meta.llama3-70b-instruct-v1:0"): {
         "context_length": 8000,
@@ -1839,6 +1883,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-meta-llama-3-70b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "meta.llama3-8b-instruct-v1:0"): {
         "context_length": 8000,
@@ -1874,6 +1919,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-meta-llama-3-8b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "meta.llama4-maverick-17b-instruct-v1:0"): {
         "context_length": 1000000,
@@ -1909,6 +1955,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-meta-llama-4-maverick-17b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "meta.llama4-scout-17b-instruct-v1:0"): {
         "context_length": 10000000,
@@ -1944,6 +1991,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-meta-llama-4-scout-17b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "minimax.minimax-m2"): {
         "context_length": 1000000,
@@ -1979,6 +2027,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-minimax-minimax-m2.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "minimax.minimax-m2.1"): {
         "context_length": 196000,
@@ -2014,6 +2063,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-minimax-minimax-m2-1.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "mistral.devstral-2-123b"): {
         "context_length": 256000,
@@ -2049,6 +2099,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-mistral-ai-devstral-2-123b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "mistral.magistral-small-2509"): {
         "context_length": 128000,
@@ -2084,6 +2135,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-mistral-ai-magistral-small-2509.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "mistral.ministral-3-14b-instruct"): {
         "context_length": 128000,
@@ -2119,6 +2171,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-mistral-ai-ministral-14b-3-0.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "mistral.ministral-3-3b-instruct"): {
         "context_length": 128000,
@@ -2154,6 +2207,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-mistral-ai-ministral-3b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "mistral.ministral-3-8b-instruct"): {
         "context_length": 128000,
@@ -2189,6 +2243,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-mistral-ai-ministral-3-8b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "mistral.mistral-7b-instruct-v0:2"): {
         "context_length": 32000,
@@ -2224,6 +2279,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-mistral-ai-mistral-7b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
         "supports_system": False,
     },
     ("bedrock", "mistral.mistral-large-2402-v1:0"): {
@@ -2260,6 +2316,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-mistral-ai-mistral-large.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "mistral.mistral-large-3-675b-instruct"): {
         "context_length": 256000,
@@ -2295,6 +2352,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-mistral-ai-mistral-large-3.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "mistral.mistral-small-2402-v1:0"): {
         "context_length": 32000,
@@ -2330,6 +2388,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-mistral-ai-mistral-small.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "mistral.mixtral-8x7b-instruct-v0:1"): {
         "context_length": 32000,
@@ -2365,6 +2424,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-mistral-ai-mixtral-8x7b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
         "supports_system": False,
     },
     ("bedrock", "mistral.pixtral-large-2502-v1:0"): {
@@ -2404,6 +2464,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-mistral-ai-pixtral-large.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "moonshot.kimi-k2-thinking"): {
         "context_length": 256000,
@@ -2439,6 +2500,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-moonshot-ai-kimi-k2-thinking.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "moonshotai.kimi-k2.5"): {
         "context_length": 256000,
@@ -2474,6 +2536,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-moonshot-ai-kimi-k2-5.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "nvidia.nemotron-nano-12b-v2"): {
         "context_length": 128000,
@@ -2509,6 +2572,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-nvidia-nvidia-nemotron-nano-12b-v2-vl-bf16.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "nvidia.nemotron-nano-3-30b"): {
         "context_length": 256000,
@@ -2549,6 +2613,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-nvidia-nemotron-nano-3-30b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "nvidia.nemotron-nano-9b-v2"): {
         "context_length": 128000,
@@ -2584,6 +2649,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-nvidia-nvidia-nemotron-nano-9b-v2.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "nvidia.nemotron-super-3-120b"): {
         "context_length": 256000,
@@ -2624,6 +2690,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-nvidia-nemotron-super-3-120b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "openai.gpt-5.6-luna"): {
         "context_length": 1050000,
@@ -2668,6 +2735,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-56-luna.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
         "supports_temperature": False,
     },
     ("bedrock", "openai.gpt-5.6-terra"): {
@@ -2713,6 +2781,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-56-terra.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
         "supports_temperature": False,
     },
     ("bedrock", "openai.gpt-6-astra"): {
@@ -2755,6 +2824,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-6-astra.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
         "supports_temperature": False,
     },
     ("bedrock", "openai.gpt-6-luna"): {
@@ -2797,6 +2867,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-6-luna.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": ["system", "messages"],
         "supports_temperature": False,
     },
     ("bedrock", "openai.gpt-oss-safeguard-120b"): {
@@ -2839,6 +2910,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-oss-safeguard-120b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "openai.gpt-oss-safeguard-20b"): {
         "context_length": 128000,
@@ -2880,6 +2952,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-openai-gpt-oss-safeguard-20b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "qwen.qwen3-235b-a22b-2507-v1:0"): {
         "context_length": 256000,
@@ -2915,6 +2988,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-qwen-qwen3-235b-a22b-2507.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "qwen.qwen3-32b-v1:0"): {
         "context_length": 32000,
@@ -2950,6 +3024,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-qwen-qwen3-32b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "qwen.qwen3-coder-30b-a3b-v1:0"): {
         "context_length": 256000,
@@ -2985,6 +3060,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-qwen-qwen3-coder-30b-a3b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "qwen.qwen3-coder-480b-a35b-v1:0"): {
         "context_length": 256000,
@@ -3020,6 +3096,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-qwen-qwen3-coder-480b-a35b-instruct.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "qwen.qwen3-next-80b-a3b"): {
         "context_length": 256000,
@@ -3055,6 +3132,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-qwen-qwen3-next-80b-a3b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "qwen.qwen3-vl-235b-a22b"): {
         "context_length": 256000,
@@ -3090,6 +3168,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-qwen-qwen3-vl-235b-a22b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "writer.palmyra-vision-7b"): {
         "context_length": 4000,
@@ -3125,6 +3204,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Active",
         "bedrock_card": "model-card-writer-palmyra-vision-7b.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "writer.palmyra-x4-v1:0"): {
         "context_length": 128000,
@@ -3160,6 +3240,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-writer-palmyra-x4.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "writer.palmyra-x5-v1:0"): {
         "context_length": 128000,
@@ -3195,6 +3276,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-writer-palmyra-x5.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "zai.glm-4.7"): {
         "context_length": 203000,
@@ -3230,6 +3312,7 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-zai-glm-4-7.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
     ("bedrock", "zai.glm-4.7-flash"): {
         "context_length": 203000,
@@ -3265,5 +3348,6 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-zai-glm-4-7-flash.md",
         "cache_ttl_1h": False,
+        "bedrock_cache_points": [],
     },
 }

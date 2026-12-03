@@ -64,8 +64,10 @@ _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 _STREAM_EXCEPTION_HEADER = "x-amzn-errortype"
 
 
-def _cache_point(block: ContentBlock, allow_ttl_1h: bool) -> Optional[Dict[str, Any]]:
-    if not block.cache_checkpoint or not block.SUPPORTS_CACHE_CONTROL:
+def _cache_point(
+    block: ContentBlock, allow_ttl_1h: bool, *, allow_cache_points: bool = True
+) -> Optional[Dict[str, Any]]:
+    if not allow_cache_points or not block.cache_checkpoint or not block.SUPPORTS_CACHE_CONTROL:
         return None
     point: Dict[str, Any] = {"type": "default"}
     if allow_ttl_1h and block.cache_ttl == "1h":
@@ -80,7 +82,7 @@ def _render_image(block: ImageBlock) -> Optional[Dict[str, Any]]:
     return {"image": {"format": image_format, "source": {"bytes": block.data}}}
 
 
-def _render_block(block: Any, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def _render_block(block: Any, allow_ttl_1h: bool, *, allow_cache_points: bool = True) -> List[Dict[str, Any]]:
     rendered: List[Dict[str, Any]]
     if isinstance(block, TextBlock):
         rendered = [{"text": block.text}]
@@ -91,7 +93,7 @@ def _render_block(block: Any, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
         tool_input = {"input": block.input} if block.input_kind == "freeform" else block.input
         rendered = [{"toolUse": {"toolUseId": block.id, "name": block.name, "input": tool_input}}]
     elif isinstance(block, ToolResult):
-        rendered = [{"toolResult": _render_tool_result(block, allow_ttl_1h)}]
+        rendered = [{"toolResult": _render_tool_result(block, allow_ttl_1h, allow_cache_points=allow_cache_points)}]
     elif isinstance(block, ThinkingBlock):
         # Converse only accepts reasoning it can verify, so unsigned text is dropped.
         rendered = (
@@ -105,17 +107,21 @@ def _render_block(block: Any, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
         rendered = [{"text": str(block.to_anthropic().get("text", ""))}]
     else:
         rendered = []
-    checkpoint = _cache_point(block, allow_ttl_1h)
+    checkpoint = _cache_point(block, allow_ttl_1h, allow_cache_points=allow_cache_points)
     if checkpoint is not None:
         rendered.append(checkpoint)
     return rendered
 
 
-def _render_tool_result(result: ToolResult, allow_ttl_1h: bool) -> Dict[str, Any]:
+def _render_tool_result(result: ToolResult, allow_ttl_1h: bool, *, allow_cache_points: bool = True) -> Dict[str, Any]:
     if isinstance(result.content, str):
         content: List[Dict[str, Any]] = [{"text": result.content}] if result.content else []
     else:
-        content = [item for block in result.content for item in _render_block(block, allow_ttl_1h)]
+        content = [
+            item
+            for block in result.content
+            for item in _render_block(block, allow_ttl_1h, allow_cache_points=allow_cache_points)
+        ]
     if not content:
         content = [{"text": "Tool execution error" if result.is_error else "(empty result)"}]
     return {
@@ -125,24 +131,34 @@ def _render_tool_result(result: ToolResult, allow_ttl_1h: bool) -> Dict[str, Any
     }
 
 
-def render_system(system: Message, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def render_system(system: Message, allow_ttl_1h: bool, *, allow_cache_points: bool = True) -> List[Dict[str, Any]]:
     content = [TextBlock(text=system.content)] if isinstance(system.content, str) else system.content
-    return [item for block in content for item in _render_block(block, allow_ttl_1h)]
+    return [
+        item for block in content for item in _render_block(block, allow_ttl_1h, allow_cache_points=allow_cache_points)
+    ]
 
 
-def render_messages(messages: MessageHistory, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def render_messages(
+    messages: MessageHistory, allow_ttl_1h: bool, *, allow_cache_points: bool = True
+) -> List[Dict[str, Any]]:
     rendered: List[Dict[str, Any]] = []
     for message in messages:
         if message.role not in ("user", "assistant"):
             continue
         content = [TextBlock(text=message.content)] if isinstance(message.content, str) else message.content
-        blocks = [item for block in content for item in _render_block(block, allow_ttl_1h)]
+        blocks = [
+            item
+            for block in content
+            for item in _render_block(block, allow_ttl_1h, allow_cache_points=allow_cache_points)
+        ]
         if blocks:
             rendered.append({"role": message.role, "content": blocks})
     return rendered
 
 
-def render_tools(tools: List[ToolDefinition], allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def render_tools(
+    tools: List[ToolDefinition], allow_ttl_1h: bool, *, allow_cache_points: bool = True
+) -> List[Dict[str, Any]]:
     rendered: List[Dict[str, Any]] = []
     for tool in tools:
         rendered.append(
@@ -154,15 +170,19 @@ def render_tools(tools: List[ToolDefinition], allow_ttl_1h: bool) -> List[Dict[s
                 }
             }
         )
-        checkpoint = _cache_point(tool, allow_ttl_1h)
+        checkpoint = _cache_point(tool, allow_ttl_1h, allow_cache_points=allow_cache_points)
         if checkpoint is not None:
             rendered.append(checkpoint)
     return rendered
 
 
-def _fold_system(rendered: List[Dict[str, Any]], system: Message, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def _fold_system(
+    rendered: List[Dict[str, Any]], system: Message, allow_ttl_1h: bool, *, allow_cache_points: bool = True
+) -> List[Dict[str, Any]]:
     """Prepend the system prompt to the first user turn for models without a system block."""
-    prompt = [block for block in render_system(system, allow_ttl_1h) if "text" in block]
+    prompt = [
+        block for block in render_system(system, allow_ttl_1h, allow_cache_points=allow_cache_points) if "text" in block
+    ]
     folded = [dict(message) for message in rendered]
     for message in folded:
         if message.get("role") == "user":
@@ -524,27 +544,44 @@ class BedrockProvider(BaseLLMProvider):
             raise LLMInvalidRequestError(message="BedrockError: a model id is required", provider=self.provider_name)
         catalog = self._catalog(model)
         allow_ttl_1h = bool(catalog.get("cache_ttl_1h", False))
+        raw_cache_points = catalog.get("bedrock_cache_points")
+        if raw_cache_points is None:
+            allowed_cache_fields = (
+                {"system", "messages", "tools"} if catalog.get("bedrock_family") == "anthropic" else set()
+            )
+        else:
+            allowed_cache_fields = set(raw_cache_points)
         requested = params.max_completion_tokens if params else None
         inference: Dict[str, Any] = {
             "maxTokens": requested or catalog.get("max_completion_tokens") or FALLBACK_MAX_TOKENS
         }
         if params is not None and params.temperature is not None and catalog.get("supports_temperature", True):
             inference["temperature"] = params.temperature
-        rendered_messages = render_messages(messages, allow_ttl_1h)
+        rendered_messages = render_messages(
+            messages, allow_ttl_1h, allow_cache_points="messages" in allowed_cache_fields
+        )
         if system is not None:
             if catalog.get("supports_system", True):
                 body = {
                     "messages": rendered_messages,
                     "inferenceConfig": inference,
-                    "system": render_system(system, allow_ttl_1h),
+                    "system": render_system(system, allow_ttl_1h, allow_cache_points="system" in allowed_cache_fields),
                 }
             else:
-                body = {"messages": _fold_system(rendered_messages, system, allow_ttl_1h), "inferenceConfig": inference}
+                body = {
+                    "messages": _fold_system(
+                        rendered_messages, system, allow_ttl_1h, allow_cache_points="messages" in allowed_cache_fields
+                    ),
+                    "inferenceConfig": inference,
+                }
         else:
             body = {"messages": rendered_messages, "inferenceConfig": inference}
         tools = list(params.tools or []) if params else []
         if tools:
-            body["toolConfig"] = {"tools": render_tools(tools, allow_ttl_1h), "toolChoice": {"auto": {}}}
+            body["toolConfig"] = {
+                "tools": render_tools(tools, allow_ttl_1h, allow_cache_points="tools" in allowed_cache_fields),
+                "toolChoice": {"auto": {}},
+            }
         if params is not None and params.thinking:
             body.update(build_thinking_request_params(self.provider_name, model, params.thinking))
         for field in _PASSTHROUGH_FIELDS:

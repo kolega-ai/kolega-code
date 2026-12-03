@@ -78,6 +78,12 @@ _NO_TEMPERATURE_IDS = frozenset({"amazon.ergo-1.0"})
 _NO_TEMPERATURE_FAMILIES = ("xai",)
 # Same probe: Converse refuses a `system` block for these; the prompt is folded into the first turn.
 _NO_SYSTEM_IDS = frozenset({"mistral.mistral-7b-instruct-v0:2", "mistral.mixtral-8x7b-instruct-v0:1"})
+# Probed 2026-12-03 against bedrock-runtime us-east-1: only Claude accepts `cachePoint`
+# in `tools`; Amazon (Ergo/Nova) and OpenAI GPT-5.6+/6+ accept `system` and `messages`
+# only (rejecting `tools` with 400); other families reject `cachePoint` everywhere (403).
+_CACHE_POINT_ALL_FIELDS: tuple[str, ...] = ("system", "messages", "tools")
+_CACHE_POINT_SYSTEM_AND_MESSAGES: tuple[str, ...] = ("system", "messages")
+_CACHE_POINT_SYSTEM_MESSAGES_PREFIXES: tuple[str, ...] = ("openai.gpt-5.6", "openai.gpt-6")
 
 
 class BedrockCatalogError(RuntimeError):
@@ -288,6 +294,7 @@ _SPEC_KEY_ORDER: tuple[str, ...] = (
     "bedrock_lifecycle",
     "bedrock_card",
     "cache_ttl_1h",
+    "bedrock_cache_points",
 )
 
 
@@ -574,6 +581,14 @@ def _thinking_spec(key: str, family: str, reasoning: str | None) -> ThinkingEffo
     return None
 
 
+def _cache_point_fields(key: str, family: str) -> list[str]:
+    if family == "anthropic":
+        return list(_CACHE_POINT_ALL_FIELDS)
+    if family == "amazon" or key.startswith(_CACHE_POINT_SYSTEM_MESSAGES_PREFIXES):
+        return list(_CACHE_POINT_SYSTEM_AND_MESSAGES)
+    return []
+
+
 def _model_spec(key: str, family: str, card: ModelCard) -> dict[str, Any]:
     assert card.context_length is not None and card.max_output_tokens is not None
     spec: dict[str, Any] = {
@@ -601,6 +616,7 @@ def _model_spec(key: str, family: str, card: ModelCard) -> dict[str, Any]:
     spec["bedrock_lifecycle"] = card.lifecycle
     spec["bedrock_card"] = card.card
     spec["cache_ttl_1h"] = card.cache_ttl_1h
+    spec["bedrock_cache_points"] = _cache_point_fields(key, family)
     return spec
 
 

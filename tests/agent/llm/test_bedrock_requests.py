@@ -345,6 +345,45 @@ def test_tools_render_specs_with_a_sibling_cache_point() -> None:
     }
     assert tools[1]["toolSpec"]["name"] == "grep"
     assert tools[2] == {"cachePoint": {"type": "default"}}
+    assert len(render_tools([_read_tool(), marked], allow_ttl_1h=True, allow_cache_points=False)) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cache_points", "expect_system", "expect_messages", "expect_tools"),
+    [
+        (["system", "messages", "tools"], True, True, True),
+        (["system", "messages"], True, True, False),
+        ([], False, False, False),
+    ],
+)
+async def test_generate_respects_bedrock_cache_points_per_field(
+    monkeypatch: pytest.MonkeyPatch,
+    cache_points: list[str],
+    expect_system: bool,
+    expect_messages: bool,
+    expect_tools: bool,
+) -> None:
+    model = "vendor.test-cache-model"
+    _catalog(monkeypatch, model=model, bedrock_family="amazon", cache_ttl_1h=False, bedrock_cache_points=cache_points)
+    seen, handler = _capture(_json_response(converse_response()))
+    provider = _provider(handler)
+    system = Message(role="system", content=[TextBlock(text="sys", cache_checkpoint=True)])
+    messages = MessageHistory([Message(role="user", content=[TextBlock(text="hi", cache_checkpoint=True)])])
+    marked_tool = ToolDefinition(
+        name="read",
+        description="Read a file",
+        parameters=[],
+        input_schema={"type": "object", "properties": {}},
+        cache_checkpoint=True,
+    )
+
+    await provider.generate(messages, system, GenerationParams(tools=[marked_tool]), model=model)
+
+    body = json.loads(seen[0].content)
+    assert any("cachePoint" in block for block in body["system"]) is expect_system
+    assert any("cachePoint" in block for block in body["messages"][0]["content"]) is expect_messages
+    assert any("cachePoint" in block for block in body["toolConfig"]["tools"]) is expect_tools
 
 
 # ---------------------------------------------------------------- generate
