@@ -18,7 +18,7 @@ import pytest
 import pytest_asyncio
 
 from kolega_code.llm.client import LLMClient
-from kolega_code.llm.exceptions import LLMContextWindowExceededError, LLMError
+from kolega_code.llm.exceptions import LLMContextWindowExceededError, LLMError, LLMInvalidRequestError
 from kolega_code.llm.instrumented_client import InstrumentedLLMClient, get_output_tokens
 from kolega_code.llm.ledger import UsageLedger
 from kolega_code.llm.models import Message, MessageHistory, TextBlock, ThinkingBlock, ToolDefinition, ToolParameter
@@ -27,6 +27,7 @@ from kolega_code.llm.usage import REASON_NOT_REPORTED
 
 MODEL = "mistral-medium-3-5"
 SMALL_MODEL = "mistral-small-2603"
+LARGE_MODEL = "mistral-large-4"
 USAGE = {"prompt_tokens": 41, "completion_tokens": 7, "total_tokens": 48}
 
 
@@ -153,6 +154,35 @@ async def test_llmclient_dispatches_to_native_mistral_provider(mistral_http: Mis
     assert payload["temperature"] == 0.2
     assert payload["max_tokens"] == 123
     assert payload["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("thinking", ["low", "medium", "high"])
+async def test_llmclient_sends_each_advertised_large_four_effort_on_the_wire(
+    mistral_http: MistralHttp, thinking: str
+) -> None:
+    client = LLMClient(provider="mistral", api_key="mistral-integration-test", model=LARGE_MODEL, max_retries=0)
+    await _install_transport(client, mistral_http)
+    try:
+        mistral_http.completion("dispatched")
+        await client.generate(messages=_messages(), model=LARGE_MODEL, max_completion_tokens=123, thinking=thinking)
+    finally:
+        await _close_transport(client)
+
+    assert mistral_http.bodies[0]["reasoning_effort"] == thinking
+
+
+@pytest.mark.asyncio
+async def test_llmclient_rejects_none_for_large_four_before_any_http_request(mistral_http: MistralHttp) -> None:
+    client = LLMClient(provider="mistral", api_key="mistral-integration-test", model=LARGE_MODEL, max_retries=0)
+    await _install_transport(client, mistral_http)
+    try:
+        with pytest.raises(LLMInvalidRequestError, match="Unsupported thinking effort 'none'"):
+            await client.generate(messages=_messages(), model=LARGE_MODEL, thinking="none")
+    finally:
+        await _close_transport(client)
+
+    assert mistral_http.requests == []
 
 
 @pytest.mark.asyncio

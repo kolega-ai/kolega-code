@@ -30,12 +30,33 @@ This project uses GitHub Releases for detailed generated release notes. This fil
   `kolega-code models refresh --provider bedrock` is keyless. Pricing shows as
   unverified: Bedrock rates are regional and billed through AWS Marketplace.
 
+### Changed
+
+- **MiniMax catalog.** The M2 generation (`MiniMax-M2.7`, `M2.5`, `M2.1`, `M2`
+  and their `-highspeed` variants) has been retired by MiniMax — every id now
+  answers 404 even though `/v1/models` still lists it — so it is no longer
+  catalogued. `MiniMax-M3.1-Flash` (the default) and `MiniMax-M3` remain.
+- **Cloudflare Workers AI catalog.** Cloudflare retired GLM-5.3 Flash,
+  GLM-5.2, Kimi K2.7 Code and K2.6, DeepSeek V4 Pro and Nemotron 3 120B A12B
+  on 2026-11-20 (every id now answers HTTP 410), so they are no longer
+  catalogued. `@cf/thinkingmachines/inkling-2-small` (1M context, vision, tool
+  calling, effort `none` through `max`) is added as the first curated Inkling
+  model.
+- **Mistral Large 4 always reasons.** Mistral removed its `none` reasoning
+  level, so `mistral-large-4` and `mistral-large-4-0` now offer `low`,
+  `medium` and `high` (default `high`) instead of failing every request that
+  sent the old default. `mistral-large-latest`, which Mistral now resolves to
+  Large 4, picks up the same ladder along with Large 4's 1M window and pricing.
+
 ### Fixed
 
 - Bedrock API keys (`ABSK…`) are redacted from exports, logs and tool output.
 - No test can open a real browser anymore: the suite refuses `webbrowser.open`
   and fails the offending test. Two AWS sign-in tests had been opening the
   verification URL on the machine running the tests.
+- Live Tinker and ChatGPT tests skip with a clear reason, instead of failing,
+  when the optional `[tinker]` extra is not installed or the stored ChatGPT
+  sign-in can no longer refresh.
 
 ## 0.60.0 - 2026-12-02
 

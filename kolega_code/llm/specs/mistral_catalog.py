@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from .catalog.mistral import MISTRAL_REASONING, MISTRAL_SPECS
+from .catalog.mistral import MISTRAL_ALWAYS_ON_REASONING, MISTRAL_REASONING, MISTRAL_SPECS
 from .pricing import pricing_is_newer, pricing_to_json
 from .pricing_feeds import CHECKED_AT
 from .types import ThinkingEffortSpec
@@ -51,6 +51,8 @@ _EXCLUDED_ID_PREFIXES = ("labs-",)
 # Third-party models report ``reasoning: true`` but reject parts of the effort
 # contract (``zai-glm-5-3`` refuses ``"none"``), so only first-party families get it.
 _REASONING_ID_PREFIXES = ("mistral-", "ministral-", "magistral-")
+# Large 4 and its ``mistral-large-latest`` alias refuse ``"none"`` (probed 2026-12-03: HTTP 400 code 3051).
+_ALWAYS_REASONING_ID_PREFIXES = ("mistral-large-4", "mistral-large-latest")
 
 
 class MistralCatalogError(RuntimeError):
@@ -123,7 +125,9 @@ def _spec_for(identifier: str, item: Mapping[str, Any]) -> dict[str, Any] | None
         "supports_hosted_web_search": False,
     }
     if capabilities.get("reasoning") and identifier.startswith(_REASONING_ID_PREFIXES):
-        spec["thinking_effort"] = MISTRAL_REASONING
+        spec["thinking_effort"] = (
+            MISTRAL_ALWAYS_ON_REASONING if identifier.startswith(_ALWAYS_REASONING_ID_PREFIXES) else MISTRAL_REASONING
+        )
     bundled = MISTRAL_SPECS.get((PROVIDER, identifier), {}).get("pricing")
     pricing = pricing_to_json(bundled) if bundled is not None else None
     supplied = item.get("pricing")
