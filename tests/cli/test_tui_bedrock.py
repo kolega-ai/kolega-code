@@ -439,10 +439,8 @@ async def test_onboarding_bedrock_login_displays_url_and_code_together(
 async def test_settings_sign_in_with_aws_picks_from_multiple_account_roles(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_cli_env: None
 ) -> None:
-    import asyncio
-
     pytest.importorskip("textual")
-    from textual.widgets import Input, OptionList
+    from textual.widgets import Button, Input, OptionList
 
     from kolega_code.cli.tui.settings_screen import SelectAwsRoleScreen
 
@@ -471,19 +469,26 @@ async def test_settings_sign_in_with_aws_picks_from_multiple_account_roles(
 
     monkeypatch.setattr("kolega_code.cli.tui.settings_panel.run_sso_login_flow", fake_flow)
 
-    async with app.run_test(size=(100, 40)) as pilot:
+    async with app.run_test(size=(100, 80)) as pilot:
         screen = await _open_settings(pilot, app, "providers")
         await _highlight(screen, pilot, PROVIDER)
         screen.query_one("#provider_bedrock_start_url", Input).value = "https://d-fake.awsapps.com/start"
         screen.query_one("#provider_bedrock_sso_region", Input).value = "eu-west-2"
         await pilot.pause()
 
-        login_task = asyncio.create_task(app._settings_login_bedrock())
+        # Click the real button: the login must run off the message pump or this modal can never
+        # receive the key press that dismisses it.
+        login_button = screen.query_one("#provider_bedrock_login", Button)
+        login_button.scroll_visible(animate=False)
+        await wait_for_layout(
+            pilot,
+            lambda: login_button.region.width > 0 and 0 <= login_button.region.y < screen.region.height,
+        )
+        assert await pilot.click("#provider_bedrock_login")
         await wait_for_layout(pilot, lambda: isinstance(app.screen, SelectAwsRoleScreen))
-        role_list = app.screen.query_one("#aws_role_list", OptionList)
-        role_list.highlighted = 1
+        app.screen.query_one("#aws_role_list", OptionList).highlighted = 1
         await pilot.press("enter")
-        await login_task
+        await wait_for_layout(pilot, lambda: PROVIDER in screen.pending_oauth_tokens)
 
         staged = screen.pending_oauth_tokens[PROVIDER]
         assert (staged["account_id"], staged["account_name"], staged["role_name"]) == (
@@ -494,11 +499,20 @@ async def test_settings_sign_in_with_aws_picks_from_multiple_account_roles(
         assert "Prod/AdminAccess" in str(screen.query_one("#provider_credential_status").render())
 
         # Cancelling the modal re-enables the button and reports the cancellation cleanly.
-        cancel_task = asyncio.create_task(app._settings_login_bedrock())
+        await wait_for_layout(
+            pilot,
+            lambda: login_button.disabled is False and not login_button.has_class("-active"),
+        )
+        assert await pilot.click("#provider_bedrock_login")
         await wait_for_layout(pilot, lambda: isinstance(app.screen, SelectAwsRoleScreen))
         await pilot.press("escape")
-        await cancel_task
-        assert "No AWS account or role was chosen." in str(screen.query_one("#provider_credential_status").render())
+        await wait_for_layout(
+            pilot,
+            lambda: (
+                "No AWS account or role was chosen." in str(screen.query_one("#provider_credential_status").render())
+            ),
+        )
+        await wait_for_layout(pilot, lambda: login_button.disabled is False)
 
 
 async def _wait_until(predicate: Any, *, timeout: float = 10.0) -> None:

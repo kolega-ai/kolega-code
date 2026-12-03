@@ -272,7 +272,12 @@ class OnboardingScreen(ModalScreen[None]):
             await self._login_chatgpt()
         elif button_id == "onboarding_bedrock_login":
             event.stop()
-            await self._login_bedrock()
+            self.run_worker(
+                self._login_bedrock(),
+                name="bedrock-onboarding-login",
+                group="auth",
+                exclusive=True,
+            )
         elif button_id == "onboarding_test_connection":
             event.stop()
             await self._test_connection()
