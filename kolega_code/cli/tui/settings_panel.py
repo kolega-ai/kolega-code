@@ -2857,8 +2857,13 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
         shown: dict[str, str] = {}
 
         def _show_code() -> None:
-            if "url" in shown and "code" in shown:
-                status.update(messages.BEDROCK_LOGIN_URL.format(url=shown["url"], code=shown["code"]))
+            parts: list[str] = []
+            if shown.get("url"):
+                parts.append(messages.BEDROCK_LOGIN_URL.format(url=shown["url"]))
+            if shown.get("code"):
+                parts.append(messages.BEDROCK_LOGIN_CODE.format(code=shown["code"]))
+            if parts:
+                status.update("\n".join(parts))
 
         def on_url(url: str) -> None:
             shown["url"] = url

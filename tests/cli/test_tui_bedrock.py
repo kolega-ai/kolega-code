@@ -189,6 +189,9 @@ async def test_settings_sign_in_with_aws_stages_tokens_until_apply(
         calls.append((start_url, sso_region))
         on_user_code("ABCD-EFGH")
         on_url("https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH")
+        rendered = str(screen.query_one("#provider_credential_status").render())
+        assert "https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH" in rendered
+        assert "shows this code: ABCD-EFGH" in rendered
         return _tokens()
 
     monkeypatch.setattr("kolega_code.cli.tui.settings_panel.run_sso_login_flow", fake_flow)
@@ -268,12 +271,13 @@ async def test_login_bedrock_saves_sign_in_and_switches_model(
     monkeypatch.setattr(app, "_switch_model", fake_switch)
 
     async with app.run_test(size=(100, 40)):
-        await app._command_login("bedrock https://d-fake.awsapps.com/start us-east-1")
+        await app._command_login("bedrock https://d-fake.awsapps.com/start US-EAST-1")
         await _wait_until(lambda: settings_store.load().get_oauth_token(PROVIDER) is not None)
 
     stored = settings_store.load().get_oauth_token(PROVIDER)
     assert stored is not None and stored["role_name"] == "B"
     assert settings_store.load().bedrock_sso_start_url == "https://d-fake.awsapps.com/start"
+    assert settings_store.load().bedrock_sso_region == "us-east-1"
     assert questions == [["One (1) — A", "Two (2) — B"]]
     assert switches == [(PROVIDER, MODEL)]
     rendered = "\n".join(str(entry.content) for entry in app.conversation_entries)
@@ -358,6 +362,77 @@ async def test_onboarding_requires_credential_and_region_and_saves_them(
         assert saved.bedrock_region == REGION
         assert saved.get_api_key(PROVIDER) == "abk-test-token"
         assert app.config is not None and app.config.bedrock_region == REGION
+
+
+@pytest.mark.asyncio
+async def test_settings_invalid_bedrock_sso_region_reports_validation_error_without_raising(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_cli_env: None
+) -> None:
+    pytest.importorskip("textual")
+    from textual.widgets import Input
+
+    assert bedrock.normalize_sso_region("not-a-region") is None
+    app, _ = _configured_app(tmp_path, monkeypatch)
+
+    async with app.run_test(size=(100, 40)) as pilot:
+        screen = await _open_settings(pilot, app, "providers")
+        await _highlight(screen, pilot, PROVIDER)
+        screen.query_one("#provider_bedrock_start_url", Input).value = "https://d-fake.awsapps.com/start"
+        screen.query_one("#provider_bedrock_sso_region", Input).value = "not-a-region"
+        await pilot.pause()
+        error = app._bedrock_sso_error()
+        assert error is not None and "Identity Center region" in error
+
+
+@pytest.mark.asyncio
+async def test_onboarding_bedrock_login_displays_url_and_code_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_cli_env: None
+) -> None:
+    pytest.importorskip("textual")
+    from textual.widgets import Select
+
+    from kolega_code.cli.app import KolegaCodeApp
+
+    install_fake_agents(monkeypatch)
+    project = tmp_path / "project"
+    project.mkdir()
+    state_dir = tmp_path / "state"
+    store = SessionStore(state_dir)
+    settings_store = SettingsStore(state_dir)
+    settings = settings_store.load()
+    settings.bedrock_sso_start_url = "https://d-fake.awsapps.com/start"
+    settings.bedrock_sso_region = "eu-west-2"
+    settings_store.save(settings)
+
+    app = KolegaCodeApp(
+        project_path=project,
+        mode="code",
+        store=store,
+        settings_store=settings_store,
+        session=store.create(project, "code", {}),
+        startup_config_error="No provider/model configured.",
+    )
+    seen_status: list[str] = []
+
+    async with app.run_test(size=(100, 40)) as pilot:
+        screen = await wait_for_onboarding_screen(app, pilot)
+        await screen._continue()
+        screen.query_one("#onboarding_provider", Select).value = PROVIDER
+        await wait_for_layout(pilot, lambda: screen.query_one("#onboarding_bedrock_sso_panel").display is True)
+
+        async def fake_flow(start_url: str, sso_region: str, *, on_url: Any, on_user_code: Any, **_kwargs: Any):
+            assert (start_url, sso_region) == ("https://d-fake.awsapps.com/start", "eu-west-2")
+            on_url("https://device.sso.eu-west-2.amazonaws.com/")
+            on_user_code("WXYZ-1234")
+            seen_status.append(str(screen.query_one("#onboarding_bedrock_status").render()))
+            return _tokens()
+
+        monkeypatch.setattr("kolega_code.cli.tui.onboarding_screen.run_sso_login_flow", fake_flow)
+        await screen._login_bedrock()
+
+    assert len(seen_status) == 1
+    assert "https://device.sso.eu-west-2.amazonaws.com/" in seen_status[0]
+    assert "shows this code: WXYZ-1234" in seen_status[0]
 
 
 async def _wait_until(predicate: Any, *, timeout: float = 10.0) -> None:

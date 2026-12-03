@@ -348,11 +348,24 @@ class OnboardingScreen(ModalScreen[None]):
         button.disabled = True
         status.update(messages.BEDROCK_LOGIN_STARTING)
 
+        shown: dict[str, str] = {}
+
+        def _show_code() -> None:
+            parts: list[str] = []
+            if shown.get("url"):
+                parts.append(messages.BEDROCK_LOGIN_URL.format(url=shown["url"]))
+            if shown.get("code"):
+                parts.append(messages.BEDROCK_LOGIN_CODE.format(code=shown["code"]))
+            if parts:
+                status.update("\n".join(parts))
+
         def on_url(url: str) -> None:
-            status.update(messages.BEDROCK_LOGIN_URL.format(url=url))
+            shown["url"] = url
+            _show_code()
 
         def on_user_code(code: str) -> None:
-            status.update(messages.BEDROCK_LOGIN_CODE.format(code=code))
+            shown["code"] = code
+            _show_code()
 
         try:
             tokens = await run_sso_login_flow(start_url, sso_region, on_url=on_url, on_user_code=on_user_code)

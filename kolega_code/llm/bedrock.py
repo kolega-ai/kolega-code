@@ -75,10 +75,10 @@ def normalize_region(value: Any) -> Optional[str]:
 
 
 def normalize_sso_region(value: Any) -> Optional[str]:
-    region = normalize_region(value)
-    if region is None and value is not None and str(value).strip():
-        raise ValueError("The IAM Identity Center region must look like us-east-1 or eu-west-1.")
-    return region
+    try:
+        return normalize_region(value)
+    except ValueError:
+        return None
 
 
 def runtime_base_url(region: str) -> str:
