@@ -101,11 +101,7 @@ def make_message(
 def test_capabilities() -> None:
     adapter = make_adapter()
     assert adapter.capabilities.supports_edits is True
-    assert adapter.capabilities.supports_typing is True
-    assert adapter.capabilities.supports_groups is True
-    assert adapter.capabilities.supports_inline_buttons is True
     assert adapter.capabilities.text_chunk_limit == 4000
-    assert adapter.capabilities.streaming_mode == "edit_in_place"
 
 
 def test_callback_encode_decode_round_trip() -> None:

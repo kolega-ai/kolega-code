@@ -13,7 +13,6 @@ import sys
 from typing import IO, Any, Optional
 
 from kolega_code.gateway.adapters.base import (
-    STREAMING_EDIT_IN_PLACE,
     AdapterCapabilities,
     ChatRef,
     GatewayAdapter,
@@ -30,8 +29,6 @@ class EchoAdapter(GatewayAdapter):
     name = "echo"
     capabilities = AdapterCapabilities(
         supports_edits=True,
-        supports_delete=True,
-        streaming_mode=STREAMING_EDIT_IN_PLACE,
         text_chunk_limit=4096,
     )
 

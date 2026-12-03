@@ -17,8 +17,6 @@ class FakeAdapter(GatewayAdapter):
         super().__init__()
         self.capabilities = AdapterCapabilities(
             supports_edits=edits,
-            supports_delete=True,
-            streaming_mode="edit_in_place" if edits else "final_only",
             text_chunk_limit=chunk_limit,
         )
         self.calls: list[tuple[Any, ...]] = []
