@@ -1,9 +1,6 @@
 import asyncio
-import json
 import os
-import threading
 from typing import Any, AsyncContextManager, Dict, List, Optional, cast
-from weakref import WeakKeyDictionary
 
 from anthropic import AsyncAnthropic
 
@@ -13,7 +10,7 @@ from ..timeouts import streaming_timeout
 from ..tool_execution_ids import ToolExecutionIdRegistry
 from ..accounting import UsageObservation, publish_observation
 from ..usage import anthropic_usage_metadata, attach_normalized_usage, observation_from_metadata
-from ._token_encoding import get_counting_encoding
+from ._local_token_counting import LocalTokenCounter
 from .base import BaseLLMProvider
 from .models import GenerationParams, TokenCount
 
@@ -120,16 +117,7 @@ class AnthropicProvider(BaseLLMProvider):
             or os.getenv("ANTHROPIC_USE_LOCAL_TOKEN_COUNTING", "false").lower() == "true"
         )
 
-        # Per-message / per-tool memos for local token counting. _count_tokens_local runs
-        # every agent-loop iteration over the whole history; without this it re-encodes the
-        # entire conversation each time (O(history) on the event loop). Keyed by object
-        # identity so unchanged messages are counted once; a recursive length fingerprint
-        # catches in-place edits (an oversized tool result being truncated). Compaction /
-        # adaptation / repair produce new objects, which miss naturally.
-        self._local_token_memo: "WeakKeyDictionary[Message, tuple]" = WeakKeyDictionary()
-        self._local_tool_token_memo: "WeakKeyDictionary[ToolDefinition, int]" = WeakKeyDictionary()
-        # Guards the memos when local counting is offloaded to a worker thread.
-        self._local_token_memo_lock = threading.Lock()
+        self._token_counter = LocalTokenCounter()
 
     @property
     def retry_decorator(self):
@@ -227,219 +215,12 @@ class AnthropicProvider(BaseLLMProvider):
         model: Optional[str] = None,
         tools: Optional[List[ToolDefinition]] = None,
     ) -> TokenCount:
-        """Count tokens locally using tiktoken with p50k_base encoding.
-
-        This provides a fast approximation without making an API call.
-        Uses minimal overhead and direct text encoding for better accuracy.
-        Handles images by estimating token cost based on data size.
-
-        Args:
-            messages: Message history to count tokens for
-            system: Optional system message
-            model: Optional model name (not used for local counting)
-            tools: Optional tool definitions
-
-        Returns:
-            TokenCount object with estimated input token count
-        """
-        # CountingEncoding so special-token literals (e.g. <|endoftext|>) in the
-        # content are counted as text instead of raising — see _token_encoding.
-        encoding = get_counting_encoding("p50k_base")
-        self._ensure_local_token_memos()
-        tools = tools or []
-
-        with self._local_token_memo_lock:
-            # Sum memoized per-message content counts: only new or changed messages are
-            # re-encoded each iteration (system is a Message too).
-            num_tokens = 0
-            if system:
-                num_tokens += self.SYSTEM_OVERHEAD + self._memoized_content_tokens(encoding, system)
-            for message in messages:
-                num_tokens += self.MESSAGE_OVERHEAD + self._memoized_content_tokens(encoding, message)
-            for tool in tools:
-                num_tokens += self._memoized_tool_tokens(encoding, tool)
-
-        return TokenCount(input_tokens=num_tokens, output_tokens=None)
-
-    def _ensure_local_token_memos(self) -> None:
         # Instances built via __new__ (tests) skip __init__, so create lazily.
-        if getattr(self, "_local_token_memo", None) is None:
-            self._local_token_memo = WeakKeyDictionary()
-        if getattr(self, "_local_tool_token_memo", None) is None:
-            self._local_tool_token_memo = WeakKeyDictionary()
-        if getattr(self, "_local_token_memo_lock", None) is None:
-            self._local_token_memo_lock = threading.Lock()
-
-    def _memoized_content_tokens(self, encoding, message) -> int:
-        fingerprint = self._content_fingerprint(message.content)
-        try:
-            cached = self._local_token_memo.get(message)
-        except TypeError:  # message not weak-referenceable / hashable
-            cached = None
-        if cached is not None and cached[0] == fingerprint:
-            return cached[1]
-        value = self._count_message_content_tokens(encoding, message.content)
-        try:
-            self._local_token_memo[message] = (fingerprint, value)
-        except TypeError:
-            pass
-        return value
-
-    def _memoized_tool_tokens(self, encoding, tool) -> int:
-        try:
-            cached = self._local_tool_token_memo.get(tool)
-        except TypeError:
-            cached = None
-        if cached is not None:
-            return cached
-        value = self._count_value_tokens(encoding, tool.to_anthropic()) + self.TOOL_DEFINITION_OVERHEAD
-        try:
-            self._local_tool_token_memo[tool] = value
-        except TypeError:
-            pass
-        return value
-
-    # Cheap (lengths-only) signatures mirroring _count_*_tokens branch-for-branch. The
-    # count for a fixed message structure changes only when an encoded length changes, so
-    # a fingerprint change is necessary and sufficient to invalidate a memoized count for
-    # the same object (e.g. in-place truncation of an oversized tool result). Structural /
-    # type changes arrive as new objects (identity miss), so need not be captured here.
-    def _content_fingerprint(self, content: Any):
-        if isinstance(content, str):
-            return len(content)
-        if isinstance(content, list):
-            return tuple(self._block_fingerprint(block) for block in content)
-        return self._value_fingerprint(content)
-
-    def _block_fingerprint(self, block: Any):
-        if hasattr(block, "text"):
-            return ("text", len(block.text))
-        if getattr(block, "type", None) == "image_url":
-            data = getattr(block, "data", None)
-            return ("image_url", len(data) if isinstance(data, str) else None)
-        if getattr(block, "type", None) == "tool_result":
-            return ("tool_result", self._content_fingerprint(getattr(block, "content", "")))
-        if hasattr(block, "thinking"):
-            return ("thinking", len(block.thinking))
-        if hasattr(block, "data"):
-            return ("data", len(str(block.data)))
-        if hasattr(block, "to_anthropic"):
-            return ("to_anthropic", self._value_fingerprint(block.to_anthropic()))
-        return ("value", self._value_fingerprint(block))
-
-    def _value_fingerprint(self, value: Any):
-        if value is None:
-            return None
-        if isinstance(value, str):
-            return len(value)
-        if isinstance(value, (int, float, bool)):
-            return ("scalar", str(value))
-        if isinstance(value, list):
-            return tuple(self._value_fingerprint(item) for item in value)
-        if isinstance(value, dict):
-            if value.get("type") == "image":
-                source = value.get("source") or {}
-                data = source.get("data")
-                if isinstance(data, str):
-                    return ("image", len(data))
-            return tuple((str(key), self._value_fingerprint(item)) for key, item in value.items())
-        return ("other",)
-
-    def _count_message_content_tokens(self, encoding, content: Any) -> int:
-        if isinstance(content, str):
-            return len(encoding.encode(content))
-
-        if isinstance(content, list):
-            return sum(self._count_content_block_tokens(encoding, block) for block in content)
-
-        return self._count_value_tokens(encoding, content)
-
-    def _count_content_block_tokens(self, encoding, block: Any) -> int:
-        if hasattr(block, "text"):
-            return len(encoding.encode(block.text))
-
-        if getattr(block, "type", None) == "image_url":
-            data = getattr(block, "data", None)
-            if isinstance(data, str):
-                return self._estimate_image_tokens(len(data))
-
-        if getattr(block, "type", None) == "tool_result":
-            content = getattr(block, "content", "")
-            return self._count_message_content_tokens(encoding, content)
-
-        if hasattr(block, "thinking"):
-            return len(encoding.encode(block.thinking))
-
-        if hasattr(block, "data"):
-            return len(encoding.encode(str(block.data)))
-
-        if hasattr(block, "to_anthropic"):
-            return self._count_value_tokens(encoding, block.to_anthropic())
-
-        return self._count_value_tokens(encoding, block)
-
-    def _count_value_tokens(self, encoding, value: Any) -> int:
-        if value is None:
-            return 0
-
-        if isinstance(value, str):
-            return len(encoding.encode(value))
-
-        if isinstance(value, (int, float, bool)):
-            return len(encoding.encode(str(value)))
-
-        if isinstance(value, list):
-            return 2 + sum(self._count_value_tokens(encoding, item) for item in value)
-
-        if isinstance(value, dict):
-            if value.get("type") == "image":
-                source = value.get("source") or {}
-                data = source.get("data")
-                if isinstance(data, str):
-                    return self._estimate_image_tokens(len(data))
-
-            total = 2
-            for key, item in value.items():
-                total += len(encoding.encode(str(key)))
-                total += self._count_value_tokens(encoding, item)
-            return total
-
-        return len(encoding.encode(json.dumps(value, ensure_ascii=False, default=str)))
-
-    def _estimate_image_tokens(self, base64_data_length: int) -> int:
-        """Estimate image token cost based on base64 data length.
-
-        Anthropic charges for images based on their dimensions after resizing.
-        Since we don't decode images (performance), we estimate based on data size.
-
-        Empirically observed from tests:
-        - Tiny images (96 chars base64, 1x1 px): ~25 tokens
-        - Small images (~50-200KB base64): ~200-800 tokens
-        - Medium images (~200-800KB base64): ~800-2000 tokens
-        - Large images (~800KB+ base64): ~2000-4000 tokens
-
-        Formula uses square root scaling for better approximation across sizes:
-        tokens ≈ 20 + sqrt(base64_length * 6)
-
-        This gives:
-        - 96 chars → 20 + sqrt(576) = 44 tokens (~25 actual)
-        - 50KB (68K chars) → 20 + sqrt(408K) = 659 tokens
-        - 200KB (273K chars) → 20 + sqrt(1.6M) = 1285 tokens
-        - 800KB (1.1M chars) → 20 + sqrt(6.4M) = 2549 tokens
-
-        Args:
-            base64_data_length: Length of base64 encoded image data
-
-        Returns:
-            Estimated token count for the image
-        """
-        import math
-
-        # Use square root scaling for better fit across image sizes
-        # Base cost of 20 tokens + sqrt scaling
-        estimated_tokens = 20 + int(math.sqrt(base64_data_length * 6))
-
-        return estimated_tokens
+        counter = getattr(self, "_token_counter", None)
+        if counter is None:
+            counter = LocalTokenCounter()
+            self._token_counter = counter
+        return counter.count(messages, system, tools)
 
     async def stream(
         self,

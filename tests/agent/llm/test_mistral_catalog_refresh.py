@@ -13,7 +13,10 @@ from pathlib import Path
 import pytest
 
 from kolega_code.llm.specs import mistral_catalog
+from kolega_code.llm.specs.catalog.mistral import MISTRAL_SPECS
 from kolega_code.llm.specs.types import ThinkingEffortSpec
+
+_BUNDLED_REASONING_IDS = [model for (_provider, model), spec in MISTRAL_SPECS.items() if "thinking_effort" in spec]
 
 _CAPABILITY_NAMES = (
     "completion_chat",
@@ -279,6 +282,24 @@ def test_first_party_reasoning_models_get_the_none_high_control() -> None:
     assert effort.mode == "mistral_effort"
 
 
+def test_large_four_gets_the_always_on_low_medium_high_control() -> None:
+    catalogued = _by_id(mistral_catalog.catalog_entries(_payload()))
+
+    effort = catalogued["mistral-large-4-0"]["thinking_effort"]
+    assert isinstance(effort, ThinkingEffortSpec)
+    assert effort.options == ("low", "medium", "high")
+    assert effort.default == "high"
+    assert effort.mode == "mistral_effort"
+
+
+@pytest.mark.parametrize("identifier", _BUNDLED_REASONING_IDS)
+def test_overlay_gives_a_bundled_reasoning_model_its_bundled_ladder(identifier: str) -> None:
+    payload = {"data": [_entry(identifier, capabilities=_CHAT_VISION_REASONING)]}
+    ((overlay_id, spec),) = mistral_catalog.catalog_entries(payload)
+    assert overlay_id == identifier
+    assert spec["thinking_effort"] == MISTRAL_SPECS["mistral", identifier]["thinking_effort"]
+
+
 def test_third_party_reasoning_models_get_no_effort_control() -> None:
     """Mistral-hosted Z.ai models reject ``reasoning_effort: none``."""
 
@@ -309,6 +330,10 @@ def test_cache_round_trip_preserves_the_thinking_spec(tmp_path: Path) -> None:
     assert isinstance(effort, ThinkingEffortSpec)
     assert effort.options == ("none", "high")
     assert effort.mode == "mistral_effort"
+    large = _by_id(loaded)["mistral-large-4-0"]["thinking_effort"]
+    assert isinstance(large, ThinkingEffortSpec)
+    assert large.options == ("low", "medium", "high")
+    assert large.default == "high"
 
 
 def test_cache_rejects_a_different_schema_version(tmp_path: Path) -> None:

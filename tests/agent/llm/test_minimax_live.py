@@ -29,6 +29,7 @@ from kolega_code.llm.exceptions import (
     LLMBadRequestError,
     LLMBillingError,
     LLMInvalidRequestError,
+    LLMNotFoundError,
     LLMPermissionDeniedError,
     LLMRateLimitError,
     LLMUnsupportedParamsError,
@@ -49,7 +50,16 @@ pytestmark = [pytest.mark.integration, pytest.mark.live_api]
 
 FLASH = "MiniMax-M3.1-Flash"
 M3 = "MiniMax-M3"
-M2_7 = "MiniMax-M2.7"
+# Probed 2026-12-03: listed by /v1/models, but inference answers 404 for each.
+RETIRED = (
+    "MiniMax-M2.7",
+    "MiniMax-M2.7-highspeed",
+    "MiniMax-M2.5",
+    "MiniMax-M2.5-highspeed",
+    "MiniMax-M2.1",
+    "MiniMax-M2.1-highspeed",
+    "MiniMax-M2",
+)
 MAX_TOKENS = 2048
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Errors that mean "this account/model cannot be probed right now", not "kolega is wrong".
@@ -58,8 +68,9 @@ _REJECTED = (LLMBadRequestError, LLMInvalidRequestError, LLMUnsupportedParamsErr
 
 
 def _red_png_b64(size: int = 48) -> str:
-    """A valid solid-red PNG, built rather than transcribed (byte-exact by construction)."""
-    raw = b"".join(b"\x00" + bytes((220, 30, 30)) * size for _ in range(size))
+    """A valid pure-red PNG, built rather than transcribed (byte-exact by construction)."""
+    # (220, 30, 30) was answered "Brown" about half the time on 2026-12-03.
+    raw = b"".join(b"\x00" + bytes((255, 0, 0)) * size for _ in range(size))
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
@@ -158,7 +169,7 @@ async def test_live_flash_generate_reports_anthropic_usage(client_factory: Calla
 @pytest.mark.asyncio
 async def test_live_count_tokens_uses_the_provider_endpoint(client_factory: Callable[[str], LLMClient]) -> None:
     client = client_factory(FLASH)
-    count = await client.count_tokens(_history("hello world"), system=_system())
+    count = await client.count_tokens(_history("hello world"), system=_system(), model=FLASH)
     # Non-zero and provider-sourced: local tiktoken counting is disabled for this
     # provider precisely because /v1/messages/count_tokens answers.
     assert count.input_tokens > 0
@@ -217,15 +228,18 @@ async def test_live_m3_emits_no_thinking_blocks(client_factory: Callable[[str], 
 
 
 @pytest.mark.asyncio
-async def test_live_m2_7_streams_thinking_blocks(client_factory: Callable[[str], LLMClient]) -> None:
-    client = client_factory(M2_7)
-    message = await _generate(
-        client,
-        messages=_history("Say OK"),
-        model=M2_7,
-        max_completion_tokens=512,
-    )
-    assert _thinking(message), "M2.x reasoning is always on and surfaced as thinking blocks"
+@pytest.mark.parametrize("retired", RETIRED)
+async def test_live_retired_m2_family_is_refused(retired: str, client_factory: Callable[[str], LLMClient]) -> None:
+    # /v1/models still lists every M2.x id, so only the inference answer proves
+    # the retirement. Should one come back, revisit the catalog.
+    client = client_factory(retired)
+    with pytest.raises(LLMNotFoundError, match="no longer available"):
+        await client.generate(
+            messages=_history("Say OK"),
+            system=_system(),
+            model=retired,
+            max_completion_tokens=64,
+        )
 
 
 @pytest.mark.asyncio
@@ -286,7 +300,9 @@ async def test_live_vision_reads_a_red_image(client_factory: Callable[[str], LLM
             [Message("user", [TextBlock("What color is this image? Reply with one color name only."), image])]
         ),
         model=FLASH,
-        max_completion_tokens=64,
+        max_completion_tokens=MAX_TOKENS,
+        # A 64-token budget was once spent entirely on reasoning, leaving no answer text.
+        thinking="low",
     )
     assert "red" in message.get_text_content().lower()
 

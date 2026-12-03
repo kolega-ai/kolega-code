@@ -17,7 +17,7 @@ import os
 
 import pytest
 
-from kolega_code.auth.tokens import ChatGPTTokenManager, OAuthTokens
+from kolega_code.auth.tokens import ChatGPTTokenManager, OAuthTokens, TokenRefreshError
 from kolega_code.auth import constants as chatgpt_constants
 from kolega_code.cli.settings import SettingsStore
 from kolega_code.llm.client import LLMClient
@@ -53,14 +53,19 @@ def _require_tokens() -> OAuthTokens:
     return tokens
 
 
+async def _signed_in_client() -> LLMClient:
+    manager = ChatGPTTokenManager(_require_tokens())
+    try:
+        # Refreshes only when the stored token is near expiry, exactly as a request would.
+        await manager.authorization()
+    except TokenRefreshError as exc:
+        pytest.skip(f"Stored ChatGPT sign-in is no longer valid: {exc}")
+    return LLMClient(provider=chatgpt_constants.PROVIDER_KEY, api_key="unused", token_manager=manager)
+
+
 @pytest.mark.asyncio
 async def test_live_chatgpt_generate() -> None:
-    tokens = _require_tokens()
-    client = LLMClient(
-        provider=chatgpt_constants.PROVIDER_KEY,
-        api_key="unused",
-        token_manager=ChatGPTTokenManager(tokens),
-    )
+    client = await _signed_in_client()
 
     response = await client.generate(
         messages=MessageHistory(
@@ -78,12 +83,7 @@ async def test_live_chatgpt_generate() -> None:
 
 @pytest.mark.asyncio
 async def test_live_chatgpt_stream() -> None:
-    tokens = _require_tokens()
-    client = LLMClient(
-        provider=chatgpt_constants.PROVIDER_KEY,
-        api_key="unused",
-        token_manager=ChatGPTTokenManager(tokens),
-    )
+    client = await _signed_in_client()
 
     text = ""
     stream_obj = client.stream(

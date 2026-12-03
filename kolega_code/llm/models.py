@@ -16,7 +16,13 @@ from .specs.accessors import _provider_value
 from .specs.thinking import reasoning_replay_field
 from .tool_execution_ids import ToolExecutionIdRegistry, new_tool_execution_id
 from .accounting import UsageObservation, read_wire
-from .usage import NormalizedUsage, anthropic_usage_metadata, google_usage_metadata, read_detail_int
+from .usage import (
+    NormalizedUsage,
+    anthropic_usage_metadata,
+    bedrock_usage_metadata,
+    google_usage_metadata,
+    read_detail_int,
+)
 
 
 class _LazyModule:
@@ -1371,6 +1377,34 @@ class MessageChunk:
         return cls(type="ignore", text="")
 
     @classmethod
+    def from_bedrock(cls, event: Dict[str, Any]) -> "MessageChunk":
+        """Convert one decoded ConverseStream event to a MessageChunk."""
+        if "contentBlockDelta" in event:
+            delta = event["contentBlockDelta"].get("delta") or {}
+            if isinstance(delta.get("text"), str):
+                return cls(type="text", text=delta["text"])
+            reasoning = delta.get("reasoningContent")
+            if isinstance(reasoning, dict) and isinstance(reasoning.get("text"), str):
+                return cls(type="thinking", thinking=reasoning["text"])
+            tool_use = delta.get("toolUse")
+            if isinstance(tool_use, dict) and isinstance(tool_use.get("input"), str):
+                return cls(type="tool_use_delta", tool_call_delta={"input_delta": tool_use["input"]})
+        elif "contentBlockStart" in event:
+            content_start = event["contentBlockStart"]
+            nested_start = content_start.get("start")
+            tool_use = (nested_start if isinstance(nested_start, dict) else content_start).get("toolUse")
+            if isinstance(tool_use, dict):
+                return cls(
+                    type="tool_use_start",
+                    tool_call_delta={"id": tool_use.get("toolUseId"), "name": tool_use.get("name"), "input": ""},
+                )
+        elif "contentBlockStop" in event:
+            return cls(type="tool_use_stop")
+
+        # Default empty chunk for other events
+        return cls(type="ignore", text="")
+
+    @classmethod
     def from_google(cls, chunk):
         if chunk.text:
             return cls(type="text", text=chunk.text)
@@ -1714,6 +1748,64 @@ class Message:
             stop_reason=_normalize_openai_finish_reason(
                 finish_reason if finish_reason is not None else getattr(message, "finish_reason", None)
             ),
+            usage_metadata=usage_metadata,
+        )
+
+    @classmethod
+    def from_bedrock(
+        cls,
+        response: Any,
+        tool_execution_ids: Optional[ToolExecutionIdRegistry] = None,
+        role: str = "assistant",
+    ) -> "Message":
+        """Convert a Converse response (or an assembled ConverseStream message) to a Message."""
+        tool_execution_ids = tool_execution_ids or ToolExecutionIdRegistry()
+        tool_use_blocks = []
+        content_blocks = []
+
+        message = read_wire(read_wire(response, "output"), "message")
+        blocks = (read_wire(message, "content") if message is not None else None) or []
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            if isinstance(block.get("text"), str):
+                content_blocks.append(TextBlock(text=block["text"]))
+            elif isinstance(block.get("toolUse"), dict):
+                tool_use = block["toolUse"]
+                tool_call = ToolCall(
+                    id=str(tool_use.get("toolUseId") or ""),
+                    name=str(tool_use.get("name") or ""),
+                    input=tool_use.get("input") if isinstance(tool_use.get("input"), dict) else {},
+                    execution_id=tool_execution_ids.get_or_create(str(tool_use.get("toolUseId") or "")),
+                )
+                tool_use_blocks.append(tool_call)
+                content_blocks.append(tool_call)
+            elif isinstance(block.get("reasoningContent"), dict):
+                reasoning = block["reasoningContent"]
+                if isinstance(reasoning.get("reasoningText"), dict):
+                    text = reasoning["reasoningText"].get("text")
+                    signature = reasoning["reasoningText"].get("signature")
+                    content_blocks.append(
+                        ThinkingBlock(
+                            thinking=text if isinstance(text, str) else "",
+                            signature=signature if isinstance(signature, str) else None,
+                        )
+                    )
+                elif reasoning.get("redactedContent") is not None:
+                    redacted = reasoning["redactedContent"]
+                    data = redacted.get("data") if isinstance(redacted, dict) else redacted
+                    content_blocks.append(RedactedThinkingBlock(data=str(data) if data is not None else ""))
+
+        usage = read_wire(response, "usage")
+        usage_metadata = bedrock_usage_metadata(usage) if usage is not None else {}
+        if usage_metadata:
+            usage_metadata["provider"] = "bedrock"
+
+        return cls(
+            role=str(read_wire(message, "role") or role),
+            content=content_blocks,
+            tool_calls=tool_use_blocks if tool_use_blocks else None,
+            stop_reason=read_wire(response, "stopReason"),
             usage_metadata=usage_metadata,
         )
 

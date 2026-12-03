@@ -24,6 +24,7 @@ from kolega_code.llm.exceptions import (
     is_perplexity_quota_error,
 )
 from kolega_code.llm.models import Message, MessageHistory, TextBlock
+from kolega_code.llm.providers import tinker as tinker_provider
 from kolega_code.llm.usage import NormalizedUsage
 
 from ._live_models import provider_smoke_models, smoke_generation_settings
@@ -65,6 +66,8 @@ def _require_key(provider_value: str) -> str:
     if SKIP_IN_CI:
         pytest.skip("Skipping live provider call in CI")
     provider = ModelProvider(provider_value)
+    if provider is ModelProvider.TINKER and not tinker_provider._NATIVE_STACK_AVAILABLE:
+        pytest.skip("optional [tinker] extra not installed")
     env_names = provider_api_key_env_names(provider)
     api_key = next((os.getenv(name) for name in env_names if os.getenv(name)), None)
     if not api_key:

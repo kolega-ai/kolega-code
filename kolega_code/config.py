@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Literal, Optional, cast
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from kolega_code.auth.tokens import OAuthTokens
-from kolega_code.llm import cloudflare_workers_ai
+from kolega_code.llm import bedrock, cloudflare_workers_ai
 from kolega_code.llm.specs.custom_endpoints import (
     CUSTOM_PROVIDER_PREFIX,
     DEFAULT_CONTEXT_LENGTH,
@@ -45,6 +45,7 @@ class ModelProvider(str, Enum):
     TINKER = "tinker"  # Native Tinker SamplingClient (agentic-RL trajectory source)
     PERPLEXITY_AGENT = "perplexity_agent"
     REFUSELESS = "refuseless"
+    BEDROCK = "bedrock"  # Amazon Bedrock Converse API (API key, AWS credentials, or /login bedrock)
 
     @classmethod
     def _missing_(cls, value: object) -> Optional["ModelProvider"]:
@@ -249,6 +250,16 @@ class AgentConfig(BaseModel):
         default=None, description="API key for Perplexity (Gateway and Agent API)"
     )
     refuseless_api_key: Optional[str] = Field(default=None, description="API key for Refuseless")
+    bedrock_api_key: Optional[str] = Field(
+        default=None, description="Amazon Bedrock API key (bearer) for Amazon Bedrock"
+    )
+    bedrock_region: Optional[str] = Field(default=None, description="AWS region that scopes Amazon Bedrock requests")
+    bedrock_sso_tokens: Optional[Dict[str, Any]] = Field(
+        default=None,
+        exclude=True,
+        description="IAM Identity Center sign-in for Amazon Bedrock (from /login bedrock)",
+    )
+    _bedrock_credential_manager: Optional[Any] = PrivateAttr(default=None)
 
     # ChatGPT-subscription OAuth credentials (used instead of an api key for the
     # OPENAI_CHATGPT provider). The live, refreshing token manager is attached
@@ -432,12 +443,19 @@ class AgentConfig(BaseModel):
             return kwargs
         if model_config.provider == ModelProvider.CLOUDFLARE_WORKERS_AI:
             return cloudflare_workers_ai.connection_kwargs(self.cloudflare_account_id, self.cloudflare_ai_gateway_id)
+        if model_config.provider == ModelProvider.BEDROCK:
+            return bedrock.connection_kwargs(self.bedrock_region)
         return {}
 
     @field_validator("cloudflare_account_id", mode="before")
     @classmethod
     def _normalize_cloudflare_account_id(cls, value: Any) -> Optional[str]:
         return cloudflare_workers_ai.normalize_account_id(value)
+
+    @field_validator("bedrock_region", mode="before")
+    @classmethod
+    def _normalize_bedrock_region(cls, value: Any) -> Optional[str]:
+        return bedrock.normalize_region(value)
 
     @field_validator("cloudflare_ai_gateway_id", mode="before")
     @classmethod
@@ -499,6 +517,7 @@ class AgentConfig(BaseModel):
             ModelProvider.PERPLEXITY_AGENT: self.perplexity_api_key,
             ModelProvider.LLAMA: None,  # Local model, no API key needed
             ModelProvider.REFUSELESS: self.refuseless_api_key,
+            ModelProvider.BEDROCK: self.bedrock_api_key,
         }
         return api_key_map[provider]
 
@@ -522,6 +541,15 @@ class AgentConfig(BaseModel):
                 # OAuth provider: satisfied by stored ChatGPT tokens, not an api key.
                 if self.openai_chatgpt_tokens is None:
                     raise ValueError(f"Not signed in to ChatGPT for {config_name}; run /login chatgpt to sign in.")
+                continue
+            if provider == ModelProvider.BEDROCK:
+                # Credentials may be ambient (AWS environment/profile) and are checked per
+                # request by the provider; only the region has to be known up front.
+                if not self.bedrock_region:
+                    raise ValueError(
+                        f"Missing AWS region for {config_name} provider '{provider.value}'; "
+                        f"set {bedrock.REGION_ENVS[0]} or enter it in Settings → Providers."
+                    )
                 continue
             if self.get_api_key(provider) is None:
                 raise ValueError(f"Missing API key for {config_name} provider '{provider.value}'")
@@ -560,3 +588,25 @@ class AgentConfig(BaseModel):
 
             self._chatgpt_token_manager = ChatGPTTokenManager(self.openai_chatgpt_tokens)
         return self._chatgpt_token_manager
+
+    def attach_bedrock_credential_manager(self, manager: Any) -> None:
+        """Attach a live, persisting Bedrock credential manager (wired by the CLI)."""
+        self._bedrock_credential_manager = manager
+
+    def get_bedrock_credential_manager(self) -> Optional[Any]:
+        """Return the Bedrock credential manager, building an in-memory one if needed."""
+        if self._bedrock_credential_manager is None and self.bedrock_sso_tokens is not None:
+            from kolega_code.auth.aws_sso import AwsSsoCredentialManager, AwsSsoTokens
+
+            self._bedrock_credential_manager = AwsSsoCredentialManager(
+                AwsSsoTokens.model_validate(self.bedrock_sso_tokens)
+            )
+        return self._bedrock_credential_manager
+
+    def get_token_manager(self, provider: ModelProvider) -> Optional[Any]:
+        """The live credential manager ``provider`` needs, or ``None`` for api-key providers."""
+        if provider == ModelProvider.OPENAI_CHATGPT:
+            return self.get_chatgpt_token_manager()
+        if provider == ModelProvider.BEDROCK:
+            return self.get_bedrock_credential_manager()
+        return None

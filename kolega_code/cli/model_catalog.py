@@ -23,6 +23,7 @@ from kolega_code.config import ModelProvider
 from kolega_code.llm.cloudflare_workers_ai import normalize_account_id
 from kolega_code.llm.specs import MODEL_SPECS, is_featured_model
 from kolega_code.llm.specs import cloudflare_workers_ai_catalog as cloudflare_workers_ai
+from kolega_code.llm.specs import bedrock_catalog as bedrock
 from kolega_code.llm.specs import mistral_catalog as mistral
 from kolega_code.llm.specs import ollama_cloud_catalog as ollama_cloud
 from kolega_code.llm.specs import openrouter_catalog as openrouter
@@ -53,6 +54,7 @@ OVERLAY_SOURCES = {
     tinker.PROVIDER: tinker,
     perplexity.AGENT_PROVIDER: perplexity.AGENT_CATALOG,
     cloudflare_workers_ai.PROVIDER: cloudflare_workers_ai,
+    bedrock.PROVIDER: bedrock,
 }
 
 # Capture the release snapshot before startup applies any runtime caches.

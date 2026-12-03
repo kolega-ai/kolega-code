@@ -1932,7 +1932,7 @@ class BaseAgent(LogMixin):
             max_retries=model_config.rate_limits.max_retries,
             requests_per_minute=model_config.rate_limits.requests_per_minute,
             tokens_per_minute=model_config.rate_limits.tokens_per_minute,
-            token_manager=self.config.get_chatgpt_token_manager(),
+            token_manager=self.config.get_token_manager(model_config.provider),
             usage_ledger=self.usage_ledger,
             trace_sink=self.llm_trace_sink,
             **self.config.llm_client_kwargs(model_config),

@@ -12,9 +12,10 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Select, Static
 
 from kolega_code.auth import constants as chatgpt_constants
+from kolega_code.auth.aws_sso import run_sso_login_flow
 from kolega_code.auth.chatgpt_oauth import run_login_flow
 from kolega_code.cli import messages
-from kolega_code.cli.config import build_agent_config, key_status, resolved_cloudflare_account_id
+from kolega_code.cli.config import build_agent_config, key_status
 from kolega_code.cli.model_connection import test_model_connection
 from kolega_code.cli.provider_registry import (
     UI_DEFAULT_PROVIDER,
@@ -25,8 +26,10 @@ from kolega_code.cli.provider_registry import (
     ui_thinking_effort_options,
 )
 from kolega_code.config import ModelProvider
-from kolega_code.llm import cloudflare_workers_ai
+from kolega_code.llm import bedrock
 from kolega_code.llm.specs import CUSTOM_PROVIDER_PREFIX
+
+from .settings_panel import CONNECTION_FIELDS, ConnectionField
 
 if TYPE_CHECKING:
     from ..app import KolegaCodeApp
@@ -46,6 +49,8 @@ class OnboardingScreen(ModalScreen[None]):
         self.draft = deepcopy(owner.settings)
         self.step_index = 0
         self._test_signature: tuple[str | None, str | None, str | None, str] | None = None
+        # The provider whose connection field the shared Input currently shows.
+        self._connection_provider: str | None = None
 
     def compose(self) -> ComposeResult:
         initial_provider = self._initial_provider()
@@ -105,13 +110,20 @@ class OnboardingScreen(ModalScreen[None]):
                         yield Label("API key")
                         yield Input(password=True, id="onboarding_api_key")
                         with Vertical(id="onboarding_account_id_panel"):
-                            yield Label("Account ID")
+                            # Label, placeholder and hint are set per provider by _update_api_key_status.
+                            account_label = Label("Account ID", id="onboarding_account_id_label")
+                            yield account_label
                             yield Input(
                                 self.draft.cloudflare_account_id or "",
                                 id="onboarding_account_id",
                                 placeholder=messages.CLOUDFLARE_ACCOUNT_ID_PLACEHOLDER,
                             )
-                            yield Static(messages.CLOUDFLARE_ACCOUNT_ID_HINT, classes="onboarding-hint")
+                            account_hint = Static("", id="onboarding_account_id_hint", classes="onboarding-hint")
+                            yield account_hint
+                        with Vertical(id="onboarding_bedrock_sso_panel"):
+                            yield Static(messages.BEDROCK_SSO_HINT, classes="onboarding-hint")
+                            yield Button("Sign in with AWS", id="onboarding_bedrock_login", classes="quiet")
+                            yield Static("", id="onboarding_bedrock_status", classes="onboarding-hint")
                         yield Static("", id="onboarding_key_status", classes="onboarding-hint")
                 with Vertical(id="onboarding_step_model", classes="onboarding-step"):
                     yield Static("Choose the model used by default for this session and future sessions.")
@@ -224,12 +236,25 @@ class OnboardingScreen(ModalScreen[None]):
             provider = str(self.query_one("#onboarding_provider", Select).value)
         except Exception:
             return
-        self.query_one("#onboarding_account_id_panel").display = provider == cloudflare_workers_ai.PROVIDER
+        field = CONNECTION_FIELDS.get(provider)
+        self.query_one("#onboarding_account_id_panel").display = field is not None
+        self.query_one("#onboarding_bedrock_sso_panel").display = provider == bedrock.PROVIDER
+        if field is not None:
+            self.query_one("#onboarding_account_id_label", Label).update(field.label)
+            self.query_one("#onboarding_account_id_hint", Static).update(field.hint)
+            account_input = self.query_one("#onboarding_account_id", Input)
+            account_input.placeholder = field.placeholder
+            # Only a provider change rewrites the field; a keystroke must not clobber it.
+            if self._connection_provider != provider:
+                self._connection_provider = provider
+                account_input.value = getattr(self.draft, field.settings_attr, None) or ""
         status = key_status(provider, self.owner.project_path, self.draft)
         widget = self.query_one("#onboarding_key_status", Static)
         widget.update(f"Credential status: {status}")
         key_input = self.query_one("#onboarding_api_key", Input)
-        key_input.placeholder = "Existing credential will be kept if blank" if status != "missing" else "Paste API key"
+        key_input.placeholder = (
+            "Existing credential will be kept if blank" if not status.startswith("missing") else "Paste API key"
+        )
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
@@ -245,6 +270,9 @@ class OnboardingScreen(ModalScreen[None]):
         elif button_id == "onboarding_chatgpt_login":
             event.stop()
             await self._login_chatgpt()
+        elif button_id == "onboarding_bedrock_login":
+            event.stop()
+            await self._login_bedrock()
         elif button_id == "onboarding_test_connection":
             event.stop()
             await self._test_connection()
@@ -282,27 +310,67 @@ class OnboardingScreen(ModalScreen[None]):
         key = self.query_one("#onboarding_api_key", Input).value.strip()
         if key:
             self.draft.set_api_key(provider, key)
-        if key_status(provider, self.owner.project_path, self.draft) == "missing":
-            self._set_status("Enter an API key or configure the provider's environment variable.")
+        if key_status(provider, self.owner.project_path, self.draft).startswith("missing"):
+            if provider == bedrock.PROVIDER:
+                self._set_status("Sign in with AWS, enter a Bedrock API key, or configure AWS credentials.")
+            else:
+                self._set_status("Enter an API key or configure the provider's environment variable.")
             return False
-        if provider == cloudflare_workers_ai.PROVIDER and not self._collect_cloudflare_account_id():
+        field = CONNECTION_FIELDS.get(provider)
+        if field is not None and not self._collect_connection_field(provider, field):
             return False
         self.draft.active_provider = provider
         return True
 
-    def _collect_cloudflare_account_id(self) -> bool:
+    def _collect_connection_field(self, provider: str, field: ConnectionField) -> bool:
         typed = self.query_one("#onboarding_account_id", Input).value
         try:
-            account_id = cloudflare_workers_ai.normalize_account_id(typed)
+            value = field.normalize(typed)
         except ValueError as exc:
             self._set_status(str(exc))
             return False
-        if account_id:
-            self.draft.cloudflare_account_id = account_id
-        if resolved_cloudflare_account_id(self.owner.project_path, self.draft) is None:
-            self._set_status(messages.CLOUDFLARE_ACCOUNT_ID_REQUIRED)
+        if value:
+            setattr(self.draft, field.settings_attr, value)
+        if field.resolved(self.owner.project_path, self.draft) is None:
+            self._set_status(field.required_message)
             return False
         return True
+
+    async def _login_bedrock(self) -> None:
+        """Sign in with AWS using the access portal saved in Settings, or point the user there."""
+        button = self.query_one("#onboarding_bedrock_login", Button)
+        status = self.query_one("#onboarding_bedrock_status", Static)
+        start_url = self.draft.bedrock_sso_start_url
+        sso_region = bedrock.normalize_sso_region(self.draft.bedrock_sso_region)
+        if not start_url or sso_region is None:
+            status.update(messages.BEDROCK_LOGIN_USAGE.format(targets="chatgpt, bedrock"))
+            return
+        button.disabled = True
+        status.update(messages.BEDROCK_LOGIN_STARTING)
+
+        def on_url(url: str) -> None:
+            status.update(messages.BEDROCK_LOGIN_URL.format(url=url))
+
+        def on_user_code(code: str) -> None:
+            status.update(messages.BEDROCK_LOGIN_CODE.format(code=code))
+
+        try:
+            tokens = await run_sso_login_flow(start_url, sso_region, on_url=on_url, on_user_code=on_user_code)
+        except Exception as exc:
+            hint = " Use /login bedrock to pick one." if "Several AWS account roles" in str(exc) else ""
+            status.update(messages.BEDROCK_LOGIN_FAILED.format(error=f"{exc}{hint}"))
+            button.disabled = False
+            return
+        self.draft.set_oauth_token(bedrock.PROVIDER, tokens.model_dump(mode="json"))
+        status.update(
+            messages.BEDROCK_LOGIN_SUCCESS.format(
+                account=tokens.account_name or tokens.account_id, role=tokens.role_name
+            )
+        )
+        button.label = "Sign in again"
+        button.disabled = False
+        self._update_api_key_status()
+        self._reset_test_status()
 
     def _populate_models(self) -> None:
         provider = self.draft.active_provider or UI_DEFAULT_PROVIDER
@@ -393,7 +461,7 @@ class OnboardingScreen(ModalScreen[None]):
             model_config.provider,
             model_config.model,
             api_key=config.get_api_key(model_config.provider) or "",
-            token_manager=config.get_chatgpt_token_manager(),
+            token_manager=config.get_token_manager(model_config.provider),
             rate_limits=model_config.rate_limits,
             usage_ledger=getattr(self.owner, "_usage_ledger", None),
             **config.llm_client_kwargs(model_config),

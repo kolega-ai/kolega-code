@@ -10,6 +10,7 @@ from typing import Any, Mapping, NoReturn, Optional
 
 from pydantic import ValidationError
 
+from kolega_code.auth.aws_sso import AwsSsoCredentialManager, AwsSsoTokens
 from kolega_code.auth.tokens import ChatGPTTokenManager, OAuthTokens
 from kolega_code.config import (
     AgentConfig,
@@ -20,7 +21,7 @@ from kolega_code.config import (
     ModelProvider,
     RateLimitConfig,
 )
-from kolega_code.llm import cloudflare_workers_ai
+from kolega_code.llm import bedrock, cloudflare_workers_ai
 from kolega_code.llm.specs import MODEL_SPECS, get_model_specs, model_is_known, normalize_thinking_effort
 from kolega_code.llm.specs.custom_endpoints import (
     API_STYLES,
@@ -81,10 +82,12 @@ API_KEY_ENV = {
     ModelProvider.TINKER: "TINKER_API_KEY",
     ModelProvider.PERPLEXITY_AGENT: "PERPLEXITY_API_KEY",
     ModelProvider.REFUSELESS: "REFUSELESS_API_KEY",
+    ModelProvider.BEDROCK: bedrock.API_KEY_ENV,
 }
 
 API_KEY_ENV_ALIASES: dict[ModelProvider, tuple[str, ...]] = {
     ModelProvider.VERCEL_AI_GATEWAY: ("AI_GATEWAY_API_KEY",),
+    ModelProvider.BEDROCK: bedrock.API_KEY_ALIASES,
 }
 
 
@@ -454,6 +457,61 @@ def _cloudflare_route_settings(
             raise CliConfigError(f"Invalid {cloudflare_workers_ai.GATEWAY_ID_ENV}: {exc}") from exc
         gateway_id = None
     return account_id, gateway_id
+
+
+BEDROCK_MISSING_REGION_MESSAGE = (
+    f"Missing AWS region: set {bedrock.REGION_ENVS[0]} or enter it in Settings → Providers."
+)
+
+
+def _bedrock_region_source(env: Mapping[str, str], settings: Optional[CliSettings]) -> tuple[Optional[str], str]:
+    """The raw Bedrock region and where it came from (the shared helper, for one env mapping)."""
+    return bedrock.region_source(env, settings)
+
+
+def _bedrock_route_region(env: Mapping[str, str], settings: Optional[CliSettings], *, required: bool) -> Optional[str]:
+    """Resolve the Bedrock region.
+
+    Invalid values are fatal only when a Bedrock route is in use; otherwise they are
+    dropped so a stale value cannot lock the user out of other providers.
+    """
+    raw_region, region_source = _bedrock_region_source(env, settings)
+    try:
+        region = bedrock.normalize_region(raw_region)
+    except ValueError as exc:
+        if required:
+            raise CliConfigError(f"Invalid AWS region from {region_source}: {exc}") from exc
+        region = None
+    if required and region is None:
+        raise CliConfigError(BEDROCK_MISSING_REGION_MESSAGE)
+    return region
+
+
+def _resolve_bedrock_sso_tokens(settings: Optional[CliSettings]) -> Optional[AwsSsoTokens]:
+    """Load the stored IAM Identity Center sign-in, if present and well-formed."""
+    if not settings:
+        return None
+    raw = settings.get_oauth_token(ModelProvider.BEDROCK.value)
+    if not raw:
+        return None
+    try:
+        return AwsSsoTokens.model_validate(raw)
+    except ValidationError:
+        return None
+
+
+def _build_bedrock_credential_manager(
+    tokens: AwsSsoTokens,
+    settings: CliSettings,
+    settings_store: SettingsStore,
+) -> AwsSsoCredentialManager:
+    """A credential manager whose refreshed sign-in tokens are persisted back to settings.json."""
+
+    def _persist(new_tokens: AwsSsoTokens) -> None:
+        settings.set_oauth_token(ModelProvider.BEDROCK.value, new_tokens.model_dump(mode="json"))
+        settings_store.save(settings)
+
+    return AwsSsoCredentialManager(tokens, persist=_persist)
 
 
 def _resolve_chatgpt_tokens(settings: Optional[CliSettings]) -> Optional[OAuthTokens]:
@@ -1017,11 +1075,14 @@ def build_agent_config(
     required_providers = {long_provider, fast_provider}
     required_providers.update(override.provider for override in agent_model_overrides.values())
     # API-key providers: env/settings key required. OAuth, local, and custom
-    # endpoint providers are exempt (endpoint keys are optional).
+    # endpoint providers are exempt (endpoint keys are optional); Bedrock is
+    # satisfied by any of its credential sources (API key, Identity Center sign-in,
+    # AWS environment or shared-profile credentials).
     missing_keys = [
         API_KEY_ENV[provider]
         for provider in sorted(required_providers, key=lambda item: item.value)
         if provider != ModelProvider.LLAMA
+        and provider != ModelProvider.BEDROCK
         and not is_custom_provider(provider)
         and provider not in OAUTH_PROVIDERS
         and not _api_key_for_provider(provider, loaded_env, settings)
@@ -1032,6 +1093,14 @@ def build_agent_config(
     cloudflare_account_id, cloudflare_ai_gateway_id = _cloudflare_route_settings(
         loaded_env, settings, required=ModelProvider.CLOUDFLARE_WORKERS_AI in required_providers
     )
+    bedrock_required = ModelProvider.BEDROCK in required_providers
+    bedrock_region = _bedrock_route_region(loaded_env, settings, required=bedrock_required)
+    bedrock_sso_tokens = _resolve_bedrock_sso_tokens(settings)
+    if bedrock_required and bedrock.auth_kind(loaded_env, settings) is None:
+        raise CliConfigError(
+            "No Amazon Bedrock credentials. Run /login bedrock, set "
+            f"{bedrock.API_KEY_ENV}, or export {bedrock.ACCESS_KEY_ENV} and {bedrock.SECRET_KEY_ENV}."
+        )
 
     chatgpt_tokens = _resolve_chatgpt_tokens(settings)
     if ModelProvider.OPENAI_CHATGPT in required_providers and chatgpt_tokens is None:
@@ -1071,6 +1140,9 @@ def build_agent_config(
             thinking_machines_api_key=_api_key_for_provider(ModelProvider.THINKING_MACHINES, loaded_env, settings),
             perplexity_api_key=_api_key_for_provider(ModelProvider.PERPLEXITY_AGENT, loaded_env, settings),
             refuseless_api_key=_api_key_for_provider(ModelProvider.REFUSELESS, loaded_env, settings),
+            bedrock_api_key=_api_key_for_provider(ModelProvider.BEDROCK, loaded_env, settings),
+            bedrock_region=bedrock_region,
+            bedrock_sso_tokens=bedrock_sso_tokens.model_dump(mode="json") if bedrock_sso_tokens else None,
             environment=overrides.environment or loaded_env.get("KOLEGA_CODE_ENVIRONMENT", "development"),
             edit_protocol=edit_protocol,
             long_context_config=_model_config(
@@ -1120,6 +1192,10 @@ def build_agent_config(
     # to settings.json (only possible when a store is supplied by the caller).
     if chatgpt_tokens is not None and settings is not None and settings_store is not None:
         config.attach_chatgpt_token_manager(_build_chatgpt_token_manager(chatgpt_tokens, settings, settings_store))
+    if bedrock_sso_tokens is not None and settings is not None and settings_store is not None:
+        config.attach_bedrock_credential_manager(
+            _build_bedrock_credential_manager(bedrock_sso_tokens, settings, settings_store)
+        )
 
     # Keep the UI picker registry in sync with the endpoints resolved for this
     # process (includes env/flag-defined ones for the session).
@@ -1156,6 +1232,8 @@ def key_status(provider: str, project_path: Path, settings: Optional[CliSettings
             return f"signed in as {email} ({plan})"
         return "not signed in"
     env = load_cli_env(project_path)
+    if provider_value == ModelProvider.BEDROCK:
+        return _bedrock_key_status(env, settings)
     matched_env = next((name for name in provider_api_key_env_names(provider_value) if env.get(name)), None)
     if matched_env:
         status = f"present via {matched_env}"
@@ -1170,6 +1248,32 @@ def key_status(provider: str, project_path: Path, settings: Optional[CliSettings
                 status += "; account ID missing"
         except ValueError:
             status += "; account ID invalid"
+    return status
+
+
+def _bedrock_key_status(env: Mapping[str, str], settings: Optional[CliSettings]) -> str:
+    """The credential Bedrock would use, by source, plus the region it would target."""
+    kind = bedrock.auth_kind(env, settings)
+    if kind == bedrock.AUTH_SSO:
+        tokens = _resolve_bedrock_sso_tokens(settings)
+        who = f"{tokens.account_name or tokens.account_id}/{tokens.role_name}" if tokens else "Identity Center"
+        status = f"signed in with AWS Identity Center as {who}"
+    elif kind == bedrock.AUTH_API_KEY:
+        matched = next((name for name in provider_api_key_env_names(ModelProvider.BEDROCK) if env.get(name)), None)
+        status = f"present via {matched}" if matched else "present in local settings"
+    elif kind == bedrock.AUTH_ENV:
+        status = f"present via {bedrock.ACCESS_KEY_ENV}"
+    elif kind == bedrock.AUTH_PROFILE:
+        profile = (env.get(bedrock.PROFILE_ENV) or "").strip() or "default"
+        status = f"profile {profile} in {bedrock.shared_credentials_path(env)}"
+    else:
+        return "missing — run /login bedrock"
+    raw_region, _ = _bedrock_region_source(env, settings)
+    try:
+        if bedrock.normalize_region(raw_region) is None:
+            status += "; region missing"
+    except ValueError:
+        status += "; region invalid"
     return status
 
 
@@ -1190,15 +1294,28 @@ def resolved_cloudflare_account_id(project_path: Path, settings: Optional[CliSet
         return None
 
 
+def resolved_bedrock_region(project_path: Path, settings: Optional[CliSettings] = None) -> Optional[str]:
+    """The valid AWS region a Bedrock route would use (environment, then Settings), or ``None``."""
+    raw_region, _ = _bedrock_region_source(load_cli_env(project_path), settings)
+    try:
+        return bedrock.normalize_region(raw_region)
+    except ValueError:
+        return None
+
+
 def provider_connection_kwargs(
     provider: str, project_path: Path, settings: Optional[CliSettings] = None
 ) -> dict[str, Any]:
     """Connection kwargs for probing a built-in provider's credential from a Settings draft.
 
-    Raises ``ValueError`` with user-facing copy when a Cloudflare account ID is
-    missing or invalid; returns ``{}`` for providers with a fixed endpoint.
+    Raises ``ValueError`` with user-facing copy when a Cloudflare account ID or
+    AWS region is missing or invalid; returns ``{}`` for providers with a fixed endpoint.
     """
-    if _provider(provider) != ModelProvider.CLOUDFLARE_WORKERS_AI:
+    provider_value = _provider(provider)
+    if provider_value == ModelProvider.BEDROCK:
+        raw_region, _ = _bedrock_region_source(load_cli_env(project_path), settings)
+        return bedrock.connection_kwargs(bedrock.normalize_region(raw_region))
+    if provider_value != ModelProvider.CLOUDFLARE_WORKERS_AI:
         return {}
     env = load_cli_env(project_path)
     raw_account, _ = _cloudflare_account_id_source(env, settings)
@@ -1208,12 +1325,15 @@ def provider_connection_kwargs(
     )
 
 
-def probe_token_manager(settings: Optional[CliSettings]) -> Optional[ChatGPTTokenManager]:
-    """A ChatGPT token manager for credential probes, deliberately non-persisting.
+def probe_token_manager(settings: Optional[CliSettings], provider: Optional[str] = None) -> Optional[Any]:
+    """A credential manager for probes, deliberately non-persisting.
 
     A probe runs against an unapplied Settings draft, so a token refresh triggered by it
     must not write back to settings.json the way the session's own manager does.
     """
+    if provider is not None and _provider(provider) == ModelProvider.BEDROCK:
+        sso_tokens = _resolve_bedrock_sso_tokens(settings)
+        return AwsSsoCredentialManager(sso_tokens) if sso_tokens is not None else None
     tokens = _resolve_chatgpt_tokens(settings)
     return ChatGPTTokenManager(tokens) if tokens is not None else None
 

@@ -44,6 +44,7 @@ Anthropic-compatible):
 | Perplexity Agent API | `perplexity_agent` | `PERPLEXITY_API_KEY` |
 | Llama (local) | `llama` | _none — local model_ |
 | Refuseless | `refuseless` | `REFUSELESS_API_KEY` |
+| Amazon Bedrock | `bedrock` | _none, `AWS_BEARER_TOKEN_BEDROCK`, or AWS credentials — see below_ |
 
 ### Vercel AI Gateway
 
@@ -143,6 +144,68 @@ tokens** rates for input, cache reads, and output:
 | `deepseek-v4.1-flash-abliterated` | $0.12 | $0.025 | $0.45 |
 | `deepseek-v4.1-flash-fast` | $0.01 | $0.002 | $0.08 |
 | `minimax-m3.1-flash` | $0.02 | $0.002 | $0.08 |
+
+### Amazon Bedrock
+
+The built-in `bedrock` provider talks to Amazon Bedrock's **Converse API**
+(`Converse` / `ConverseStream`) on the `bedrock-runtime` endpoint. Converse is the
+one Bedrock API that serves every chat model in a region, so one provider covers
+Claude, OpenAI GPT, Amazon Nova, and the open-weight families (DeepSeek, Qwen,
+GLM, Kimi, Grok, MiniMax, gpt-oss, …) with the same tool calling, streaming,
+prompt caching, and thinking replay. No AWS SDK is installed.
+
+A **region is required**: set `AWS_REGION` (or `AWS_DEFAULT_REGION`) or enter it
+under Settings → Providers. Credentials are resolved in this order for every
+request:
+
+1. **A Bedrock API key** — `AWS_BEARER_TOKEN_BEDROCK` (alias `BEDROCK_API_KEY`) or
+   a key saved in Settings. A long-term key only works in the region it was
+   created in.
+2. **Sign in with AWS** (`/login bedrock`) — an IAM Identity Center OIDC
+   device-code sign-in. Kolega Code exchanges the sign-in for short-lived role
+   credentials and refreshes them silently before they expire; nothing else needs
+   to be installed. `/login bedrock <start-url> <sso-region>` accepts the access
+   portal URL and its region inline, or save both under Settings → Providers
+   first. `/logout bedrock` removes the sign-in.
+3. **AWS credentials from the environment** — `AWS_ACCESS_KEY_ID` +
+   `AWS_SECRET_ACCESS_KEY` (optionally `AWS_SESSION_TOKEN`).
+4. **A static profile** in `AWS_SHARED_CREDENTIALS_FILE` or `~/.aws/credentials`
+   (`AWS_PROFILE`, or `default`). Profiles that need `credential_process`,
+   `sso-session`, or an assumed role are not evaluated; use `/login bedrock` or
+   AWS's `aws-bedrock-token-generator` to mint a short-term API key instead.
+
+Every request is SigV4-signed except the API-key path, which sends a bearer token.
+
+```bash
+export AWS_BEARER_TOKEN_BEDROCK="your-bedrock-api-key" AWS_REGION=us-east-1
+kolega-code . --provider bedrock --model anthropic.claude-sonnet-5
+kolega-code models list --provider bedrock
+kolega-code models refresh --provider bedrock   # keyless: re-reads AWS's table
+```
+
+The catalog is generated from AWS's published
+[API compatibility table](https://docs.aws.amazon.com/bedrock/latest/userguide/models-api-compatibility.html):
+every model whose Converse column is supported, with each model's context window,
+output limit, image input, and effort ladder copied from its own model card. A
+card that documents no value excludes the model rather than borrowing a sibling's.
+Only serverless models are listed: Converse is served by the `bedrock-runtime`
+endpoint alone, so Bedrock Marketplace models (the ones the console shows under
+its Marketplace tab) are never catalogued. Which of the serverless models you
+can call still depends on your region and account.
+Model IDs are Bedrock's own (`anthropic.claude-opus-5`, `openai.gpt-5.6-sol`,
+`amazon.nova-2-lite-v1:0`); Kolega Code sends the documented `global.`
+inference profile when one exists, so cross-region models work from any
+supported region, and an exact profile ID such as `us.anthropic.claude-sonnet-5`
+is accepted wherever a model is selected. Selecting Bedrock defaults to
+`anthropic.claude-opus-5`; setting credentials alone changes none of your defaults.
+
+Thinking effort uses Converse's `outputConfig.effort` (`low` to `max`); Claude
+models additionally enable adaptive thinking, and reasoning is replayed with its
+signature across tool calls. Prompt caching follows Kolega Code's usual
+checkpoints (system prompt, tool list, and a rolling conversation tail) as
+`cachePoint` blocks. Pricing shows as unverified: Bedrock rates are regional and
+billed through AWS Marketplace, so review the
+[Bedrock pricing page](https://aws.amazon.com/bedrock/pricing/) for your region.
 
 **GPT-6 Astra** (`gpt-6-astra`) is available in the model picker for both `openai`
 and `openai_chatgpt`. It supports image input, hosted web search, and reasoning
@@ -292,7 +355,7 @@ catalog includes these chat/function-calling families and eligible aliases:
 | --- | ---: | --- | --- |
 | Medium 3.5 / `mistral-medium-3-5` | 262,144 | Yes | `none`, `high` |
 | Small 4 / `mistral-small-2603` | 262,144 | Yes | `none`, `high` |
-| Large 4 / `mistral-large-4` | 1,048,576 | Yes | `none`, `high` |
+| Large 4 / `mistral-large-4` | 1,048,576 | Yes | `low`, `medium`, `high` |
 | Large 3 / `mistral-large-2512` | 262,144 | Yes | No control |
 | Ministral 3 3B / `ministral-3b-2512` | 131,072 | Yes | No control |
 | Ministral 3 8B / `ministral-8b-2512` | 262,144 | Yes | No control |
@@ -304,8 +367,8 @@ is authoritative for what the configured account can reach. Catalog visibility
 still does not guarantee successful inference: a model can return HTTP 403 when
 the subscription tier or an organization policy excludes it. The picker also
 accepts the listed aliases, such as `mistral-large-4-0`, `mistral-large-latest`
-and `mistral-code-latest`; those targets are mutable and their capabilities may
-change.
+(currently Large 4) and `mistral-code-latest`; those targets are mutable and
+their capabilities may change.
 
 Mistral publishes new models between Kolega Code releases. `models refresh`
 fetches the live list once and caches it locally:
@@ -329,9 +392,11 @@ kolega-code models list --provider mistral
 ```
 
 Image input is enabled only on vision-capable catalog models, including Ministral
-3; Codestral is text-only. Medium 3.5, Small 4 and Large 4 expose `none`
-(thinking off, the default) and `high` (thinking on), rather than the OpenAI
-effort ladder; Large 3 and the Ministral/Codestral families expose no control.
+3; Codestral is text-only. Medium 3.5 and Small 4 expose `none` (thinking
+off, the default) and `high` (thinking on). Large 4 always reasons and exposes
+`low`, `medium` and `high` (default `high`); Mistral retired its `none` level,
+so use `low` for the least reasoning. Large 3 and the Ministral/Codestral
+families expose no control.
 Same-provider reasoning is replayed in Mistral's native structured content
 format, preserving replay metadata rather than turning thinking into visible
 answer text. Models and their capabilities come from the shared catalog used by
@@ -390,11 +455,10 @@ default is **`MiniMax-M3.1-Flash`**, which accepts text and image input with a 1
 input window and a separate 524,288-token output allowance. It requires adaptive
 thinking, so thinking effort is tunable from `low` through `max` but cannot be
 disabled (`none` returns a 400). **`MiniMax-M3`** shares the same window and
-output ceiling but does not surface reasoning as thinking blocks. The M2
-generation — **`MiniMax-M2.7`**, **`MiniMax-M2.5`**, **`MiniMax-M2.1`**,
-**`MiniMax-M2`** and their `-highspeed` variants — is text-only, always streams
-thinking blocks, and shares one 256K input window with its 196,608-token output
-allowance.
+output ceiling but does not surface reasoning as thinking blocks. The earlier M2
+generation (`MiniMax-M2.7`, `M2.5`, `M2.1`, `M2` and their `-highspeed`
+variants) was retired by MiniMax and is no longer catalogued, even though
+`/v1/models` still lists those ids.
 
 MiniMax runs two account systems: this provider targets the international
 platform (`platform.minimax.io`). Keys from the China-mainland platform
@@ -440,9 +504,11 @@ values:
 
 The bundled catalog lists tool-calling models with at least a 128K window,
 led by **`@cf/zai-org/glm-5.3`** (the default, 1M context). It also includes
-GLM-5.3 Flash, GLM-5.2, GLM-4.7 Flash, Kimi K2.7 Code and K2.6, DeepSeek V4.1
-Flash and V4 Pro, Qwen 3.8 27B, Gemma 4 26B A4B, Nemotron 3 120B A12B, and
-GPT-OSS 120B/20B. Windows, vision support, and effort ladders follow
+Inkling 2 Small (1M context, vision), GLM-4.7 Flash, DeepSeek V4.1 Flash,
+Qwen 3.8 27B, Gemma 4 26B A4B, and GPT-OSS 120B/20B. Cloudflare retired
+GLM-5.3 Flash, GLM-5.2, Kimi K2.7 Code and K2.6, DeepSeek V4 Pro, and
+Nemotron 3 120B A12B on 2026-11-20, so they are no longer catalogued.
+Windows, vision support, and effort ladders follow
 Cloudflare's model metadata. Workers AI publishes no output ceilings, so Kolega
 reserves an explicit output budget inside each window and always sends it:
 without one, Workers AI stops after 256 tokens. To discover models published
@@ -456,17 +522,17 @@ The refresh uses the same token and account ID and only adds tool-capable
 models; it never overrides bundled entries.
 
 Many larger models require the **Workers Paid** plan: on the free plan, GLM-5.3
-(the default), GLM-5.3 Flash, GLM-5.2, Kimi K2.7 Code and K2.6, and both
-DeepSeek models are refused, while GPT-OSS 120B/20B, Qwen 3.8 27B, Gemma 4 26B
-A4B, Nemotron 3 120B A12B, and GLM-4.7 Flash work. The free plan's daily neuron
+(the default), Inkling 2 Small, and DeepSeek V4.1 Flash are refused, while
+GPT-OSS 120B/20B, Qwen 3.8 27B, Gemma 4 26B A4B, and GLM-4.7 Flash work. The
+free plan's daily neuron
 allocation also runs out quickly under an agent. Both conditions surface as a
 billing error rather than a retry loop. Requests carry an `x-session-affinity`
 header so Workers AI's prefix caching can reuse the conversation's prompt; cached
 tokens are billed at the discounted rate and shown in usage.
 
-Thinking effort follows each model's Workers AI controls. On GLM-5.3 and GLM-5.3
-Flash, `low` skips reasoning entirely (reasoning cannot be disabled outright).
-Where `none` is offered — DeepSeek V4.1 Flash and V4 Pro, GLM-5.2, and Kimi K2.6 —
+Thinking effort follows each model's Workers AI controls. On GLM-5.3, `low`
+skips reasoning entirely (reasoning cannot be disabled outright).
+Where `none` is offered — DeepSeek V4.1 Flash and Inkling 2 Small —
 Kolega also sends the models' `enable_thinking: false` switch, because some of
 them keep reasoning on `reasoning_effort: none` alone.
 
@@ -826,10 +892,9 @@ models in the TUI.
 | Fireworks `kimi-k3` | `max` | `max` |
 | Ollama Cloud thinking models | `none`, `low`, `medium`, `high`, `max` | `medium` |
 | Ollama Cloud `gpt-oss:*` | `low`, `medium`, `high` | `medium` |
-| Cloudflare `@cf/zai-org/glm-5.3`, `glm-5.3-flash` | `low`, `high`, `max` | `max` |
-| Cloudflare `@cf/zai-org/glm-5.2` | `none`, `high`, `max` | `max` |
-| Cloudflare `@cf/deepseek-ai/deepseek-v4.1-flash-1017`, `deepseek-v4-pro-0813` | `none`, `low`, `high`, `max` | `high` |
-| Cloudflare `@cf/moonshotai/kimi-k2.6` | `none`, `high` | `high` |
+| Cloudflare `@cf/zai-org/glm-5.3` | `low`, `high`, `max` | `max` |
+| Cloudflare `@cf/deepseek-ai/deepseek-v4.1-flash-1017` | `none`, `low`, `high`, `max` | `high` |
+| Cloudflare `@cf/thinkingmachines/inkling-2-small` | `none`, `minimal`, `low`, `medium`, `high`, `max` | `high` |
 | Cloudflare `@cf/qwen/qwen3.8-27b` | `low`, `medium`, `xhigh` | `xhigh` |
 | Cloudflare `@cf/openai/gpt-oss-*` | `low`, `medium`, `high` | `medium` |
 | Google `gemini-3.8-flash` | `low`, `medium`, `high` | `medium` |
