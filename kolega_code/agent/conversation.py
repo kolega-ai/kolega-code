@@ -48,7 +48,6 @@ def _oversized_image_placeholder(media_type: str, model_name: str) -> str:
 def _adapt_image_block_for_provider(
     block: ImageBlock,
     *,
-    target_provider: str,
     target_model: str,
     supports_vision: bool,
     max_image_dimension: Optional[int],
@@ -57,8 +56,7 @@ def _adapt_image_block_for_provider(
     """Return a request-safe image block without mutating stored history."""
     if not supports_vision:
         return TextBlock(text=_image_placeholder(block.media_type, target_model)), True
-
-    if target_provider != "anthropic" or block.image_type != "base64":
+    if block.image_type != "base64":
         return block, False
 
     result = image_utils.resize_base64_image_to_limit_cached(
@@ -69,7 +67,7 @@ def _adapt_image_block_for_provider(
     )
     if not result.succeeded:
         logger.warning(
-            "Omitting oversized Anthropic history image that could not be resized: %s",
+            "Omitting oversized history image that could not be resized: %s",
             result.error or "unknown image conversion error",
         )
         return (
@@ -87,7 +85,7 @@ def _adapt_image_block_for_provider(
     # Debug, not info: with the resize memo this fires on every request that
     # replays the image, not just when the conversion work actually ran.
     logger.debug(
-        "Resized Anthropic history image from %d to %d base64 bytes",
+        "Resized history image from %d to %d base64 bytes",
         len(block.data),
         len(result.data),
     )
@@ -128,7 +126,7 @@ def count_image_blocks(messages: List[Message]) -> int:
     return _image_block_stats(messages)[0]
 
 
-def _anthropic_image_base64_limit(base64_sizes: List[int]) -> int:
+def _image_base64_limit(base64_sizes: List[int]) -> int:
     """Return a shared per-image cap that keeps aggregate image data request-safe.
 
     Images already below the shared cap remain byte-for-byte unchanged. Larger
@@ -136,8 +134,8 @@ def _anthropic_image_base64_limit(base64_sizes: List[int]) -> int:
     those smaller images, avoiding unnecessary reductions when the request
     already fits.
     """
-    per_image_limit = image_utils.ANTHROPIC_MAX_IMAGE_BASE64_BYTES
-    aggregate_limit = image_utils.ANTHROPIC_MAX_REQUEST_IMAGE_BASE64_BYTES
+    per_image_limit = image_utils.MAX_IMAGE_BASE64_BYTES
+    aggregate_limit = image_utils.MAX_REQUEST_IMAGE_BASE64_BYTES
     projected_sizes = sorted(min(size, per_image_limit) for size in base64_sizes)
     if sum(projected_sizes) <= aggregate_limit:
         return per_image_limit
@@ -150,6 +148,23 @@ def _anthropic_image_base64_limit(base64_sizes: List[int]) -> int:
             return max(4, min(per_image_limit, shared_limit))
         remaining_budget -= size
     return per_image_limit
+
+
+def _image_dimension_cap(target_provider: str, image_count: int) -> Optional[int]:
+    """Per-edge pixel limit the target provider enforces, or ``None`` if it has none.
+
+    Both limits are probed: Anthropic takes 8,000 px, or 2,000 px past 20
+    images; DeepSeek takes 8,192 px, or 4,096 px from the 15th image on.
+    """
+    if target_provider == "anthropic":
+        if image_count > image_utils.ANTHROPIC_MANY_IMAGE_THRESHOLD:
+            return image_utils.ANTHROPIC_MANY_IMAGE_MAX_DIMENSION
+        return image_utils.ANTHROPIC_MAX_IMAGE_DIMENSION
+    if target_provider == "deepseek":
+        if image_count >= image_utils.DEEPSEEK_MANY_IMAGE_THRESHOLD:
+            return image_utils.DEEPSEEK_MANY_IMAGE_MAX_DIMENSION
+        return image_utils.DEEPSEEK_MAX_IMAGE_DIMENSION
+    return None
 
 
 def _provider_value(provider: Any) -> str:
@@ -317,7 +332,7 @@ def _adapt_content_blocks_for_provider(
     target_model: str,
     supports_vision: bool,
     max_image_dimension: Optional[int] = None,
-    max_image_base64_bytes: int = image_utils.ANTHROPIC_MAX_IMAGE_BASE64_BYTES,
+    max_image_base64_bytes: int = image_utils.MAX_IMAGE_BASE64_BYTES,
     target_edit_protocol: Optional[str] = None,
     tool_call_providers: Optional[Dict[str, str]] = None,
     tool_call_protocols: Optional[Dict[str, Optional[str]]] = None,
@@ -331,7 +346,6 @@ def _adapt_content_blocks_for_provider(
         if isinstance(block, ImageBlock):
             adapted_block, image_changed = _adapt_image_block_for_provider(
                 block,
-                target_provider=target_provider,
                 target_model=target_model,
                 supports_vision=supports_vision,
                 max_image_dimension=max_image_dimension,
@@ -469,8 +483,8 @@ def adapt_history_for_provider(
     and then persisted as real history. Assistant text carrying placeholders
     echoed by earlier builds is scrubbed for the same reason. Image blocks are
     preserved for vision models, except that oversized base64 images get an
-    ephemeral provider-safe derivative for Anthropic. Non-vision models receive
-    placeholders, matching the previous image compatibility behavior.
+    ephemeral provider-safe derivative, for every provider. Non-vision models
+    receive placeholders, matching the previous image compatibility behavior.
 
     An assistant message left with no content blocks is omitted from the returned
     history. That orphans nothing: tool calls are never dropped by this pass, so
@@ -482,15 +496,11 @@ def adapt_history_for_provider(
     if target_edit_protocol is not None:
         target_edit_protocol = _provider_value(target_edit_protocol)
     max_image_dimension: Optional[int] = None
-    max_image_base64_bytes = image_utils.ANTHROPIC_MAX_IMAGE_BASE64_BYTES
-    if target_provider == "anthropic" and supports_vision:
+    max_image_base64_bytes = image_utils.MAX_IMAGE_BASE64_BYTES
+    if supports_vision:
         image_count, base64_sizes = _image_block_stats(messages)
-        max_image_dimension = (
-            image_utils.ANTHROPIC_MANY_IMAGE_MAX_DIMENSION
-            if image_count > image_utils.ANTHROPIC_MANY_IMAGE_THRESHOLD
-            else image_utils.ANTHROPIC_MAX_IMAGE_DIMENSION
-        )
-        max_image_base64_bytes = _anthropic_image_base64_limit(base64_sizes)
+        max_image_base64_bytes = _image_base64_limit(base64_sizes)
+        max_image_dimension = _image_dimension_cap(target_provider, image_count)
     result: List[Message] = []
     changed_any = False
     tool_call_providers: Dict[str, str] = {}

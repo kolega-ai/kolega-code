@@ -327,9 +327,15 @@ def test_native_mistral_discovery_requires_its_own_key_and_redacts_it() -> None:
     models = {entry["model"]: entry for entry in catalog["providers"][0]["models"]}
     assert set(models) == {model for provider, model in MODEL_SPECS if provider == "mistral"}
     assert len(models) == 21
-    for model in ("mistral-medium-3-5", "mistral-small-2603", "mistral-large-4", "mistral-large-4-0"):
+    for model in ("mistral-medium-3-5", "mistral-small-2603"):
         assert models[model]["thinking_efforts"] == ["none", "high"]
         assert models[model]["default_thinking_effort"] == "none"
+        assert models[model]["override_effort"] == "string"
+        assert models[model]["supports_vision"] is True
+    # Large 4 and its -latest alias always reason: Mistral removed their "none" level.
+    for model in ("mistral-large-4", "mistral-large-4-0", "mistral-large-latest"):
+        assert models[model]["thinking_efforts"] == ["low", "medium", "high"]
+        assert models[model]["default_thinking_effort"] == "high"
         assert models[model]["override_effort"] == "string"
         assert models[model]["supports_vision"] is True
     for model, vision in (
@@ -356,7 +362,7 @@ def test_native_mistral_discovery_requires_its_own_key_and_redacts_it() -> None:
         ("mistral-medium-latest", "high"),
         ("mistral-small-2603", "high"),
         ("mistral-large-4", "high"),
-        ("mistral-large-4-0", "none"),
+        ("mistral-large-4-0", "low"),
         ("ministral-3b-2512", None),
         ("ministral-8b-latest", None),
         ("ministral-14b-2512", None),

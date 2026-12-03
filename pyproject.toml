@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kolega-code"
-version = "0.59.0"
+version = "0.60.0"
 description = "Multi-agent coding in the terminal"
 readme = "README.md"
 license = "BUSL-1.1"
@@ -68,7 +68,9 @@ dependencies = [
     # and packaging<27, which unblocks the virtualenv 21.14.x fixes in the dev extra. Stays
     # on v4 rather than v5 because v5 requires Langfuse Cloud or server >= 4.59.0.
     "langfuse==4.18.0",
-    "lxml-html-clean==0.4.5",
+    # 0.4.7 fixes GHSA-5gvf-7wqf-r4cv (CVE-2026-141556) and
+    # GHSA-vfhw-gfwp-vxfj (CVE-2026-141555), both in the HTML Cleaner.
+    "lxml-html-clean==0.4.7",
     "markdownify==1.2.3",
     "markitdown[docx,pdf,pptx,xls,xlsx]==0.1.6",
     # MCP Streamable HTTP session reclamation: fixes CVE-2026-59951.
@@ -219,7 +221,9 @@ exclude-newer = "1 week"
 # decoding denial-of-service advisories and is admitted for the same reason.
 # soupsieve 4.1 (released 2026-11-10) carries the fixes for CVE-2026-126190 and
 # CVE-2026-126192 and sits inside the quarantine; admit it without widening the
-# global window.
+# global window. lxml-html-clean 0.4.7 (released 2026-11-26) is the only release
+# fixing GHSA-5gvf-7wqf-r4cv/GHSA-vfhw-gfwp-vxfj and lands two hours inside the
+# quarantine; admit it the same way.
 
 [tool.uv.exclude-newer-package]
 cryptography = "2026-08-01T00:00:00Z"
@@ -231,6 +235,7 @@ brotlicffi = "2026-10-23T00:00:00Z"
 setuptools = "2026-10-20T00:00:00Z"
 pyasn1 = "2026-10-28T00:00:00Z"
 soupsieve = "2026-11-11T00:00:00Z"
+lxml-html-clean = "2026-11-27T00:00:00Z"
 
 [tool.pyright]
 include = ["kolega_code", "benchmarks", "tests"]

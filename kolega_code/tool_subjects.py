@@ -644,6 +644,15 @@ def _safe_command_display(text: str, values: tuple[str, ...]) -> str:
         # just literal redaction: shell quotes can split configured secrets.
         prefix = _safe_command_display(text[: embedded.start()], values)
         return f"{prefix}{SECRET_PLACEHOLDER}"
+    if _SHELL_SPECIAL.search(text) is None and "//" not in text:
+        # Without quoting, shell punctuation, or a URL, shlex returns exactly
+        # str.split() and no token can be rewritten. The whole-text redactions
+        # above already covered every token, so only the sensitive-argument
+        # check can still change the display.
+        if "=" not in text and ":" not in text and "-" not in text:
+            return text
+        if _sensitive_command_index(text.split()) is None:
+            return text
     tokens = _shell_tokens(text, posix=True)
     if tokens is None:
         return ""

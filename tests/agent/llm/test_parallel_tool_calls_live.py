@@ -17,7 +17,7 @@ import os
 import pytest
 
 from kolega_code.auth import constants as chatgpt_constants
-from kolega_code.auth.tokens import ChatGPTTokenManager, OAuthTokens
+from kolega_code.auth.tokens import ChatGPTTokenManager, OAuthTokens, TokenRefreshError
 from kolega_code.cli.settings import SettingsStore
 from kolega_code.llm.client import LLMClient
 from kolega_code.llm.exceptions import LLMBillingError, LLMRateLimitError
@@ -75,19 +75,19 @@ def _chatgpt_tokens() -> OAuthTokens | None:
     return None
 
 
-def _client_for(provider: str, model: str) -> LLMClient:
+async def _client_for(provider: str, model: str) -> LLMClient:
     if SKIP_IN_CI:
         pytest.skip("Skipping live provider call in CI")
     if provider == chatgpt_constants.PROVIDER_KEY:
         tokens = _chatgpt_tokens()
         if tokens is None:
             pytest.skip("No ChatGPT OAuth tokens available")
-        return LLMClient(
-            provider=provider,
-            api_key="unused",
-            token_manager=ChatGPTTokenManager(tokens),
-            model=model,
-        )
+        manager = ChatGPTTokenManager(tokens)
+        try:
+            await manager.authorization()
+        except TokenRefreshError as exc:
+            pytest.skip(f"Stored ChatGPT sign-in is no longer valid: {exc}")
+        return LLMClient(provider=provider, api_key="unused", token_manager=manager, model=model)
 
     env_name = "OPENAI_API_KEY" if provider == "openai" else "DEEPSEEK_API_KEY"
     api_key = os.getenv(env_name)
@@ -103,7 +103,7 @@ async def test_live_responses_provider_returns_parallel_tool_calls(
     model: str,
     thinking: str,
 ) -> None:
-    client = _client_for(provider, model)
+    client = await _client_for(provider, model)
     try:
         response = await client.generate(
             messages=MessageHistory(

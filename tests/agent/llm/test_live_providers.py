@@ -20,6 +20,7 @@ from kolega_code.config import ModelProvider
 from kolega_code.llm.client import LLMClient
 from kolega_code.llm.exceptions import LLMBillingError, LLMPermissionDeniedError, LLMRateLimitError
 from kolega_code.llm.models import Message, MessageHistory, TextBlock
+from kolega_code.llm.providers import tinker as tinker_provider
 from kolega_code.llm.specs import (
     get_model_specs,
     thinking_effort_options,
@@ -61,6 +62,8 @@ def _require_key(provider_value: str) -> str:
     if SKIP_IN_CI:
         pytest.skip("Skipping live provider call in CI")
     provider = ModelProvider(provider_value)
+    if provider is ModelProvider.TINKER and not tinker_provider._NATIVE_STACK_AVAILABLE:
+        pytest.skip("optional [tinker] extra not installed")
     env_names = provider_api_key_env_names(provider)
     api_key = next((os.getenv(name) for name in env_names if os.getenv(name)), None)
     if not api_key:

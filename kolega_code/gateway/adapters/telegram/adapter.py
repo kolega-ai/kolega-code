@@ -33,7 +33,6 @@ from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardButton, Inlin
 from aiogram.types import Message as TelegramMessage
 
 from kolega_code.gateway.adapters.base import (
-    STREAMING_EDIT_IN_PLACE,
     AdapterCapabilities,
     Attachment,
     ButtonOption,
@@ -110,14 +109,7 @@ class TelegramAdapter(GatewayAdapter):
     name = "telegram"
     capabilities = AdapterCapabilities(
         supports_edits=True,
-        supports_delete=True,
-        supports_typing=True,
-        supports_groups=True,
-        supports_inline_buttons=True,
-        streaming_mode=STREAMING_EDIT_IN_PLACE,
         text_chunk_limit=4000,
-        # Inbound download cap; outbound media is capped lower by the bridge.
-        max_media_mb=50.0,
     )
 
     def __init__(self, token: str, *, proxy: Optional[str] = None, media_dir: Optional[Path] = None) -> None:

@@ -197,6 +197,9 @@ class SettingsScreen(ModalScreen[None]):
         # providers be edited before Apply, so staging cannot live in the Input alone —
         # its value follows the highlighted row.
         self.pending_api_keys: dict[str, str] = {}
+        # Secondary connection fields (Cloudflare account ID, AWS region) share one Input
+        # that follows the highlighted row, so unapplied text is staged here per provider.
+        self.pending_connection_fields: dict[str, Optional[str]] = {}
         # Whether the Gateway page's "Remove token" was clicked before Apply.
         self.pending_gateway_token_removal = False
         # Which provider the key Input is currently showing. Staging targets this rather
@@ -282,6 +285,17 @@ class SettingsScreen(ModalScreen[None]):
                         id="provider_chatgpt_logout",
                         classes="quiet",
                     )
+                # Amazon Bedrock only: shown by _update_provider_credential_controls.
+                with Vertical(id="provider_bedrock_sso") as bedrock_sso:
+                    bedrock_sso.display = False
+                    yield Static(messages.BEDROCK_SSO_HINT, classes="settings-hint")
+                    yield Label("Access portal start URL")
+                    yield Input(id="provider_bedrock_start_url", placeholder=messages.BEDROCK_SSO_START_URL_PLACEHOLDER)
+                    yield Label("Identity Center region")
+                    yield Input(id="provider_bedrock_sso_region", placeholder=messages.BEDROCK_SSO_REGION_PLACEHOLDER)
+                    with Horizontal(classes="settings-button-row", id="provider_bedrock_row"):
+                        yield Button("Sign in with AWS", id="provider_bedrock_login", classes="quiet")
+                        yield Button("Sign out", id="provider_bedrock_logout", classes="quiet")
                 yield Button(
                     "Test Connection",
                     id="provider_test_connection",
@@ -1053,12 +1067,13 @@ class SettingsScreen(ModalScreen[None]):
             if not isinstance(widget, (Select, Input, Switch)):
                 continue
             widget_id = widget.id or ""
-            # provider_api_key_input follows the highlighted provider rather than holding
-            # one value, so its content is tracked in pending_api_keys, not the snapshot.
+            # provider_api_key_input and provider_account_id_input follow the highlighted
+            # provider rather than holding one value, so their content is tracked in
+            # pending_api_keys / pending_connection_fields, not the snapshot.
             if (
                 not widget_id
                 or widget_id.startswith("mcp_")
-                or widget_id in {"agent_role_select", "provider_api_key_input"}
+                or widget_id in {"agent_role_select", "provider_api_key_input", "provider_account_id_input"}
             ):
                 continue
             value = widget.value
@@ -1075,11 +1090,13 @@ class SettingsScreen(ModalScreen[None]):
             or self.pending_custom_endpoints != self._endpoints_baseline
             or bool(self.pending_api_key_removals)
             or bool(self.pending_api_keys)
+            or bool(self.pending_connection_fields)
         )
 
     def mark_clean(self, *, preserve_memory_draft: bool = False) -> None:
         self.pending_api_key_removals.clear()
         self.pending_api_keys.clear()
+        self.pending_connection_fields.clear()
         baseline = dict(self._snapshot())
         if preserve_memory_draft:
             previous = dict(self._baseline)

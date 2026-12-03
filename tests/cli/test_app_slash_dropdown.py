@@ -63,21 +63,25 @@ async def test_textual_app_slash_dropdown_opens_filters_and_tab_completes(
         await pilot.pause()
 
         composer.insert("/")
-        await pilot.pause()
-        assert dropdown.is_open
+        # Inserting text posts ChatComposer.Changed, so the dropdown opens a pump
+        # turn later; a fixed pause raced the message under load (CI 5459439e, 3.14).
+        await wait_for_layout(pilot, lambda: dropdown.is_open)
         assert dropdown.option_count > 1
         assert isinstance(dropdown.highlighted_entry(), SlashCommandEntry)
 
         composer.insert("pl")
-        await pilot.pause()
-        assert dropdown.is_open
+
+        def highlighted_plan() -> bool:
+            entry = dropdown.highlighted_entry()
+            return dropdown.is_open and isinstance(entry, SlashCommandEntry) and entry.name == "plan"
+
+        await wait_for_layout(pilot, highlighted_plan)
         highlighted = dropdown.highlighted_entry()
         assert isinstance(highlighted, SlashCommandEntry)
         assert highlighted.name == "plan"
 
         await pilot.press("tab")
-        assert composer.text == "/plan "
-        assert not dropdown.is_open
+        await wait_for_layout(pilot, lambda: composer.text == "/plan " and not dropdown.is_open)
 
 
 @pytest.mark.asyncio
@@ -132,13 +136,10 @@ async def test_textual_app_slash_dropdown_enter_completes_instead_of_submitting(
         dropdown = app.query_one("#completion_dropdown", CompletionDropdown)
         composer.focus()
         composer.insert("/versio")
-        await pilot.pause()
-        assert dropdown.is_open
+        await wait_for_layout(pilot, lambda: dropdown.is_open)
 
         await pilot.press("enter")
-        await pilot.pause()
-        assert composer.text == "/version "
-        assert not dropdown.is_open
+        await wait_for_layout(pilot, lambda: composer.text == "/version " and not dropdown.is_open)
         assert app.agent is not None
         # The helper's fake coder agent records submitted messages on ``messages``;
         # completing a slash command must not submit anything.

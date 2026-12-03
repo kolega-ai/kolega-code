@@ -357,7 +357,15 @@ class InstrumentedLLMClient(LLMClient):
                 provider = usage_details.get("provider", self.provider_name)
                 if provider == "refuseless":
                     normalized_usage = _normalized_langfuse_usage(usage_details, provider)
-                elif provider in ["anthropic", "moonshot", "minimax", "kimi_coding", "thinking_machines", "tinker"]:
+                elif provider in [
+                    "anthropic",
+                    "moonshot",
+                    "minimax",
+                    "kimi_coding",
+                    "thinking_machines",
+                    "tinker",
+                    "bedrock",
+                ]:
                     normalized_usage = {
                         "input": usage_details.get("input_tokens", 0),
                         "output": usage_details.get("output_tokens", 0),
@@ -645,7 +653,7 @@ class MinimalLangfuseStreamWrapper:
 
         if provider == "refuseless":
             return _normalized_langfuse_usage(usage_metadata, provider)
-        elif provider in ["anthropic", "moonshot", "minimax", "kimi_coding"]:
+        elif provider in ["anthropic", "moonshot", "minimax", "kimi_coding", "bedrock"]:
             return {
                 "input": usage_metadata.get("input_tokens", 0),
                 "output": usage_metadata.get("output_tokens", 0),

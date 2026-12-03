@@ -31,6 +31,7 @@ from kolega_code.llm.models import (
     ToolResult,
 )
 from kolega_code.llm.providers.mistral import MistralProvider
+from kolega_code.llm.specs import thinking_effort_options
 
 pytestmark = [pytest.mark.integration, pytest.mark.live_api]
 
@@ -39,6 +40,15 @@ MODELS_REASONING = (MODEL_REASONING, "mistral-small-2603", "mistral-large-4")
 MODEL_FAST = "ministral-3b-2512"
 MAX_TOKENS_SMALL = 512
 MAX_TOKENS_REASONING = 2048
+# Medium 3.5 at "high" reasons 1,000-4,400 tokens on the image-tool prompt (probed 2026-12-03); the shared
+# budget truncated the response mid-thinking, before the forced tool call was emitted.
+MAX_TOKENS_IMAGE_TOOL_REASONING = 8192
+# Every effort each bundled reasoning model advertises, so "none" only reaches models that offer it.
+_EFFORT_CASES = [
+    pytest.param(model, effort, id=f"{model}-{effort}")
+    for model in MODELS_REASONING
+    for effort in thinking_effort_options("mistral", model)
+]
 
 
 def _load_key() -> str:
@@ -71,6 +81,14 @@ async def client_factory() -> AsyncIterator[Callable[[str], LLMClient]]:
 
 def _history(text: str) -> MessageHistory:
     return MessageHistory([Message("user", [TextBlock(text)])])
+
+
+def _least_reasoning(model: str) -> str | None:
+    # Large 4 has no "none"; Mistral documents "low" as its least-reasoning level.
+    options = thinking_effort_options("mistral", model)
+    if not options:
+        return None
+    return "none" if "none" in options else "low"
 
 
 async def _live_generate(client: LLMClient, **kwargs: Any) -> Message:
@@ -115,9 +133,8 @@ def _assert_usage(message: Message) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("thinking", ["none", "high"])
-@pytest.mark.parametrize("model", MODELS_REASONING)
-async def test_live_native_generate_reasoning_none_and_high(
+@pytest.mark.parametrize(("model", "thinking"), _EFFORT_CASES)
+async def test_live_native_generate_reasoning_effort_ladder(
     thinking: str, model: str, client_factory: Callable[[str], LLMClient]
 ) -> None:
     client = client_factory(model)
@@ -125,24 +142,24 @@ async def test_live_native_generate_reasoning_none_and_high(
         client,
         messages=_history("Answer in one short sentence: what is 2+2?"),
         model=model,
-        max_completion_tokens=MAX_TOKENS_REASONING if thinking == "high" else MAX_TOKENS_SMALL,
+        max_completion_tokens=MAX_TOKENS_REASONING if thinking != "none" else MAX_TOKENS_SMALL,
         thinking=thinking,
         temperature=0,
     )
     assert response.role == "assistant"
     assert response.get_text_content().strip()
     blocks = _thinking_blocks(response)
-    if thinking == "high":
-        assert blocks, "high reasoning must return an actual ThinkingBlock"
-        assert any(block.thinking.strip() for block in blocks)
-    else:
+    if thinking == "none":
         assert not blocks
+        assert response.usage is not None and response.usage.reasoning_output_tokens == 0
+    else:
+        assert blocks, f"{thinking} reasoning must return an actual ThinkingBlock"
+        assert any(block.thinking.strip() for block in blocks)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("thinking", ["none", "high"])
-@pytest.mark.parametrize("model", MODELS_REASONING)
-async def test_live_native_stream_reasoning_none_and_high(
+@pytest.mark.parametrize(("model", "thinking"), _EFFORT_CASES)
+async def test_live_native_stream_reasoning_effort_ladder(
     thinking: str, model: str, client_factory: Callable[[str], LLMClient]
 ) -> None:
     client = client_factory(model)
@@ -150,16 +167,17 @@ async def test_live_native_stream_reasoning_none_and_high(
         client,
         messages=_history("Reply with exactly: stream-ok"),
         model=model,
-        max_completion_tokens=MAX_TOKENS_REASONING if thinking == "high" else MAX_TOKENS_SMALL,
+        max_completion_tokens=MAX_TOKENS_REASONING if thinking != "none" else MAX_TOKENS_SMALL,
         thinking=thinking,
         temperature=0,
     )
     assert "stream-ok" in response.get_text_content().lower()
     blocks = _thinking_blocks(response)
-    if thinking == "high":
-        assert blocks and any(block.thinking.strip() for block in blocks)
-    else:
+    if thinking == "none":
         assert not blocks
+        assert response.usage is not None and response.usage.reasoning_output_tokens == 0
+    else:
+        assert blocks and any(block.thinking.strip() for block in blocks)
 
 
 def _calc_tool() -> ToolDefinition:
@@ -296,6 +314,7 @@ async def test_live_vision_generated_local_png_exact_red_blue_content(
     client_factory: Callable[[str], LLMClient],
 ) -> None:
     client = client_factory(model)
+    thinking = _least_reasoning(model)
     image = ImageBlock(image_type="base64", media_type="image/png", data=_red_blue_png_b64())
     response = await _live_generate(
         client,
@@ -303,8 +322,8 @@ async def test_live_vision_generated_local_png_exact_red_blue_content(
             [Message("user", [TextBlock("What colors are the two panels, from left to right?"), image])]
         ),
         model=model,
-        max_completion_tokens=MAX_TOKENS_SMALL,
-        thinking="none" if model in MODELS_REASONING else None,
+        max_completion_tokens=MAX_TOKENS_SMALL if thinking in (None, "none") else MAX_TOKENS_REASONING,
+        thinking=thinking,
         temperature=0,
     )
     answer = response.get_text_content().lower()
@@ -338,7 +357,7 @@ async def test_live_tool_image_result_native_replay_if_supported(
         messages=history,
         model=model,
         tools=[image_tool],
-        max_completion_tokens=MAX_TOKENS_REASONING,
+        max_completion_tokens=MAX_TOKENS_IMAGE_TOOL_REASONING,
         thinking=thinking,
         temperature=0,
         tool_choice={"type": "function", "function": {"name": "make_reference_image"}},
@@ -368,7 +387,7 @@ async def test_live_tool_image_result_native_replay_if_supported(
         messages=history,
         model=model,
         tools=[image_tool],
-        max_completion_tokens=MAX_TOKENS_REASONING,
+        max_completion_tokens=MAX_TOKENS_IMAGE_TOOL_REASONING,
         thinking=thinking,
         temperature=0,
         tool_choice="none",

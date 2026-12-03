@@ -135,6 +135,79 @@ class TestBaseAgent:
         assert isinstance(result_call["content"], str) and result_call["content"]
 
     @pytest.mark.asyncio
+    async def test_a_tool_returning_images_renders_them_once_off_the_event_loop(self, base_agent, monkeypatch):
+        """Rendering a picture decodes it with Pillow: once per result, never on the loop."""
+        import base64
+        import io
+        import threading
+
+        from PIL import Image
+
+        import kolega_code.llm.models as models
+        from kolega_code.hooks.events import HookEvent
+
+        encoded = io.BytesIO()
+        Image.new("RGB", (16, 16), (3, 4, 5)).save(encoded, format="PNG")
+        png = base64.b64encode(encoded.getvalue()).decode("ascii")
+
+        class TestTools:
+            def get_tool_list(self):
+                return [SimpleNamespace(name="read_image")]
+
+            def registry(self):
+                from kolega_code.agent.tools import ToolCollection
+                from kolega_code.llm.models import ToolDefinition
+                from kolega_code.tools import Tool, ToolRegistry
+
+                parallel = set(ToolCollection.read_only_tools)
+                registry = ToolRegistry()
+                for spec in self.get_tool_list():
+                    registry.add(
+                        Tool(
+                            name=spec.name,
+                            definition=ToolDefinition(name=spec.name, description="", parameters=[]),
+                            handler=self.read_image,
+                            parallel_safe=spec.name in parallel,
+                        )
+                    )
+                return registry
+
+            async def read_image(self, **_inputs):
+                return [ImageBlock(image_type="base64", media_type="image/png", data=png), TextBlock(text="meta")]
+
+        base_agent.tool_collection = TestTools()
+        base_agent.send_chat_message = AsyncMock()
+        base_agent.log_info = AsyncMock()
+        render_threads: list[str] = []
+        original_render = models.ascii_thumbnail_from_base64
+
+        def recording_render(data, media_type, **kwargs):
+            render_threads.append(threading.current_thread().name)
+            return original_render(data, media_type, **kwargs)
+
+        monkeypatch.setattr(models, "ascii_thumbnail_from_base64", recording_render)
+        hook_payloads: list[dict] = []
+        original_hook = base_agent.fire_hook
+
+        async def recording_hook(name, payload, **kwargs):
+            if name == HookEvent.POST_TOOL_USE:
+                hook_payloads.append(dict(payload))
+            return await original_hook(name, payload, **kwargs)
+
+        base_agent.fire_hook = recording_hook
+
+        await base_agent.execute_single_tool(
+            ToolCall(id="read_image_0", name="read_image", input={"path": "a.png"}, execution_id="tool_exec_img")
+        )
+
+        assert len(render_threads) == 1
+        assert render_threads[0] != threading.main_thread().name
+        result_call = base_agent.send_chat_message.call_args_list[-1].kwargs
+        assert result_call["message_type"] == "tool_result"
+        assert result_call["content"].endswith("meta")
+        assert hook_payloads[0]["tool_output"] == result_call["content"]
+
+    @pytest.mark.asyncio
     async def test_a_tool_returning_only_text_carries_no_images(self, base_agent):
         class TestTools:
             def get_tool_list(self):

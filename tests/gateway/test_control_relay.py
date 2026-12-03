@@ -35,7 +35,7 @@ class ButtonAdapter(GatewayAdapter):
 
     def __init__(self) -> None:
         super().__init__()
-        self.capabilities = AdapterCapabilities(supports_edits=True, supports_inline_buttons=True)
+        self.capabilities = AdapterCapabilities(supports_edits=True)
         self.buttons: list[tuple[str, str, list[ButtonOption]]] = []
         self.tokens: list[str] = []
         self.sent: list[str] = []

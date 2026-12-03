@@ -6,6 +6,8 @@ from .pricing import pricing_to_json
 from .validation import INPUT_BUDGET_CONVENTIONS as INPUT_BUDGET_CONVENTIONS
 from .validation import validate_model_spec
 
+BEDROCK_PROVIDER = "bedrock"
+
 # Every spec entry must declare which input-budget calculation applies:
 #   window_minus_output   — usable input = context_length − max_completion_tokens
 #                           (one shared pool; we reserve what we request)
@@ -49,6 +51,16 @@ def _resolve_specs(provider: Any, model_name: str) -> Optional[Dict[str, Any]]:
     key = (provider_str, model_name)
     if key in MODEL_SPECS:
         return MODEL_SPECS[key]
+    if provider_str == BEDROCK_PROVIDER:
+        # An exact inference-profile id (us./eu./global.<model>) addresses the
+        # catalog entry of its foundation model.
+        for (entry_provider, entry_model), spec in MODEL_SPECS.items():
+            if entry_provider != BEDROCK_PROVIDER:
+                continue
+            profiles = spec.get("bedrock_profiles") or {}
+            documented = [profiles.get("global"), *(profiles.get("geo") or ())]
+            if model_name in documented:
+                return MODEL_SPECS[(entry_provider, entry_model)]
     for (wildcard_provider, prefix), spec in WILDCARD_MODEL_SPECS.items():
         # A trailing ``*`` is a glob marker, not part of the prefix.
         match_prefix = prefix[:-1] if prefix.endswith("*") else prefix

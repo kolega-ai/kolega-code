@@ -18,6 +18,7 @@ from rich.text import Text
 from kolega_code.agent import AgentEvent
 from kolega_code.events import KnownEventType
 from kolega_code.llm.models import (
+    ImageBlock,
     Message,
     ResponsesReasoningBlock,
     TextBlock,
@@ -100,6 +101,33 @@ class _IndentedRenderState:
         # Optional (text, style) pair emitted instead of the first line's indent —
         # the inline role glyph, sized to exactly TRANSCRIPT_INDENT cells.
         self.prefix = prefix
+
+
+def precompute_history_thumbnails(history: list[dict]) -> None:
+    """Render the image thumbnails a transcript restore will show, from a worker.
+
+    ``ImageBlock.to_markdown`` decodes the picture with Pillow, and the restore
+    pass runs on the event loop. Warming the thumbnail memo first keeps that
+    pass constant-time: it re-parses the same dicts, and the memo key reuses the
+    hash the shared ``data`` strings already carry.
+    """
+    for item in history:
+        try:
+            message = Message.from_dict(item)
+        except Exception:
+            continue
+        if not isinstance(message.content, list):
+            continue
+        for block in message.content:
+            _precompute_block_thumbnail(block)
+
+
+def _precompute_block_thumbnail(block: object) -> None:
+    if isinstance(block, ImageBlock):
+        block.to_markdown()
+    elif isinstance(block, ToolResult) and isinstance(block.content, list):
+        for inner in block.content:
+            _precompute_block_thumbnail(inner)
 
 
 class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
