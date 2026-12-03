@@ -74,6 +74,7 @@ _PATTERNS: tuple[_PatternSpec, ...] = (
         needles=("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
     ),
     _PatternSpec("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), needles=("AKIA", "ASIA")),
+    _PatternSpec("bedrock-api-key", re.compile(r"\bABSK[A-Za-z0-9_-]{16,}={0,2}"), needles=("ABSK",)),
     _PatternSpec(
         "slack-token",
         re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),

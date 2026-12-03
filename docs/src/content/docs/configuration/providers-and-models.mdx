@@ -44,6 +44,7 @@ Anthropic-compatible):
 | Perplexity Agent API | `perplexity_agent` | `PERPLEXITY_API_KEY` |
 | Llama (local) | `llama` | _none — local model_ |
 | Refuseless | `refuseless` | `REFUSELESS_API_KEY` |
+| Amazon Bedrock | `bedrock` | _none, `AWS_BEARER_TOKEN_BEDROCK`, or AWS credentials — see below_ |
 
 ### Vercel AI Gateway
 
@@ -143,6 +144,68 @@ tokens** rates for input, cache reads, and output:
 | `deepseek-v4.1-flash-abliterated` | $0.12 | $0.025 | $0.45 |
 | `deepseek-v4.1-flash-fast` | $0.01 | $0.002 | $0.08 |
 | `minimax-m3.1-flash` | $0.02 | $0.002 | $0.08 |
+
+### Amazon Bedrock
+
+The built-in `bedrock` provider talks to Amazon Bedrock's **Converse API**
+(`Converse` / `ConverseStream`) on the `bedrock-runtime` endpoint. Converse is the
+one Bedrock API that serves every chat model in a region, so one provider covers
+Claude, OpenAI GPT, Amazon Nova, and the open-weight families (DeepSeek, Qwen,
+GLM, Kimi, Grok, MiniMax, gpt-oss, …) with the same tool calling, streaming,
+prompt caching, and thinking replay. No AWS SDK is installed.
+
+A **region is required**: set `AWS_REGION` (or `AWS_DEFAULT_REGION`) or enter it
+under Settings → Providers. Credentials are resolved in this order for every
+request:
+
+1. **A Bedrock API key** — `AWS_BEARER_TOKEN_BEDROCK` (alias `BEDROCK_API_KEY`) or
+   a key saved in Settings. A long-term key only works in the region it was
+   created in.
+2. **Sign in with AWS** (`/login bedrock`) — an IAM Identity Center OIDC
+   device-code sign-in. Kolega Code exchanges the sign-in for short-lived role
+   credentials and refreshes them silently before they expire; nothing else needs
+   to be installed. `/login bedrock <start-url> <sso-region>` accepts the access
+   portal URL and its region inline, or save both under Settings → Providers
+   first. `/logout bedrock` removes the sign-in.
+3. **AWS credentials from the environment** — `AWS_ACCESS_KEY_ID` +
+   `AWS_SECRET_ACCESS_KEY` (optionally `AWS_SESSION_TOKEN`).
+4. **A static profile** in `AWS_SHARED_CREDENTIALS_FILE` or `~/.aws/credentials`
+   (`AWS_PROFILE`, or `default`). Profiles that need `credential_process`,
+   `sso-session`, or an assumed role are not evaluated; use `/login bedrock` or
+   AWS's `aws-bedrock-token-generator` to mint a short-term API key instead.
+
+Every request is SigV4-signed except the API-key path, which sends a bearer token.
+
+```bash
+export AWS_BEARER_TOKEN_BEDROCK="your-bedrock-api-key" AWS_REGION=us-east-1
+kolega-code . --provider bedrock --model anthropic.claude-sonnet-5
+kolega-code models list --provider bedrock
+kolega-code models refresh --provider bedrock   # keyless: re-reads AWS's table
+```
+
+The catalog is generated from AWS's published
+[API compatibility table](https://docs.aws.amazon.com/bedrock/latest/userguide/models-api-compatibility.html):
+every model whose Converse column is supported, with each model's context window,
+output limit, image input, and effort ladder copied from its own model card. A
+card that documents no value excludes the model rather than borrowing a sibling's.
+Only serverless models are listed: Converse is served by the `bedrock-runtime`
+endpoint alone, so Bedrock Marketplace models (the ones the console shows under
+its Marketplace tab) are never catalogued. Which of the serverless models you
+can call still depends on your region and account.
+Model IDs are Bedrock's own (`anthropic.claude-opus-5`, `openai.gpt-5.6-sol`,
+`amazon.nova-2-lite-v1:0`); Kolega Code sends the documented `global.`
+inference profile when one exists, so cross-region models work from any
+supported region, and an exact profile ID such as `us.anthropic.claude-sonnet-5`
+is accepted wherever a model is selected. Selecting Bedrock defaults to
+`anthropic.claude-opus-5`; setting credentials alone changes none of your defaults.
+
+Thinking effort uses Converse's `outputConfig.effort` (`low` to `max`); Claude
+models additionally enable adaptive thinking, and reasoning is replayed with its
+signature across tool calls. Prompt caching follows Kolega Code's usual
+checkpoints (system prompt, tool list, and a rolling conversation tail) as
+`cachePoint` blocks. Pricing shows as unverified: Bedrock rates are regional and
+billed through AWS Marketplace, so review the
+[Bedrock pricing page](https://aws.amazon.com/bedrock/pricing/) for your region.
 
 **GPT-6 Astra** (`gpt-6-astra`) is available in the model picker for both `openai`
 and `openai_chatgpt`. It supports image input, hosted web search, and reasoning

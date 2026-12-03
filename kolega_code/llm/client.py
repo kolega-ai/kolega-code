@@ -36,7 +36,7 @@ import inspect
 import os
 from typing import TYPE_CHECKING, Any, AsyncContextManager, Coroutine, Dict, List, Mapping, Optional, Union
 
-from . import cloudflare_workers_ai
+from . import bedrock, cloudflare_workers_ai
 from .exceptions import LLMContextWindowExceededError, map_to_llm_error
 from .ledger import LedgerStreamAdapter, UsageLedger, describe_error
 from .accounting import observe_usage
@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     # only loads the vendor SDK for the provider it actually uses (each provider
     # module imports its own SDK at module load).
     from .providers.anthropic import AnthropicProvider
+    from .providers.bedrock import BedrockProvider
     from .providers.google import GoogleProvider
     from .providers.mistral import MistralProvider
     from .providers.openai import OpenAIProvider
@@ -110,6 +111,7 @@ class LLMClient:
         base_url: Optional[str] = None,
         api_style: Optional[str] = None,
         default_headers: Optional[Mapping[str, str]] = None,
+        region: Optional[str] = None,
     ):
         if (context_window_tokens is None) != (max_output_tokens is None):
             raise ValueError("context_window_tokens and max_output_tokens must be supplied together")
@@ -117,6 +119,8 @@ class LLMClient:
         self._api_key = api_key  # Store API key privately
         # Refreshing OAuth token manager, used only by the ChatGPT-subscription provider.
         self._token_manager = token_manager
+        # Region-scoped endpoint (Amazon Bedrock); resolved by the config layer.
+        self._region = region
         # Strict per-run context budget (the paired AgentConfig fields, propagated
         # by AgentContext.create_llm_client). When set, generate()/stream() cap the
         # output maximum at max_output_tokens and reject, before any provider call,
@@ -142,6 +146,7 @@ class LLMClient:
             base_url=base_url,
             api_style=api_style,
             default_headers=default_headers,
+            region=region,
         )
 
     @staticmethod
@@ -158,6 +163,10 @@ class LLMClient:
             from .providers.anthropic import AnthropicProvider
 
             return AnthropicProvider
+        if p == bedrock.PROVIDER:
+            from .providers.bedrock import BedrockProvider
+
+            return BedrockProvider
         if p == "openai":
             # api-key OpenAI uses the Responses API (gpt-5.x reject tools +
             # reasoning_effort on Chat Completions).
@@ -199,7 +208,8 @@ class LLMClient:
         base_url: Optional[str] = None,
         api_style: Optional[str] = None,
         default_headers: Optional[Mapping[str, str]] = None,
-    ) -> "Union[AnthropicProvider, OpenAIProvider, GoogleProvider, MistralProvider, TinkerProvider]":
+        region: Optional[str] = None,
+    ) -> "Union[AnthropicProvider, BedrockProvider, OpenAIProvider, GoogleProvider, MistralProvider, TinkerProvider]":
         """Initialize the appropriate LLM provider based on the provider name.
 
         Args:
@@ -323,6 +333,9 @@ class LLMClient:
                 provider_kwargs["trace_sink"] = self._trace_sink
                 provider_kwargs["trace_logprobs"] = self._trace_logprobs
                 provider_kwargs["trace_extra_body"] = self._trace_extra_body
+            elif provider.lower() == bedrock.PROVIDER:
+                provider_kwargs["region"] = region
+                provider_kwargs["credential_provider"] = self._token_manager
             if headers:
                 provider_kwargs["default_headers"] = headers
 

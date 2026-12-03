@@ -308,6 +308,18 @@ CLOUDFLARE_ACCOUNT_ID_HINT = (
 )
 CLOUDFLARE_API_TOKEN_PLACEHOLDER = "Cloudflare API token (Workers AI Read)"
 CLOUDFLARE_ACCOUNT_ID_REQUIRED = "Enter your Cloudflare account ID or set CLOUDFLARE_ACCOUNT_ID."
+BEDROCK_REGION_PLACEHOLDER = "AWS region, e.g. us-east-1"
+BEDROCK_REGION_HINT = (
+    "Amazon Bedrock serves requests from this AWS region. AWS_REGION or AWS_DEFAULT_REGION overrides this value."
+)
+BEDROCK_API_KEY_PLACEHOLDER = "Bedrock API key (optional)"
+BEDROCK_REGION_REQUIRED = "Enter an AWS region or set AWS_REGION."
+BEDROCK_SSO_START_URL_PLACEHOLDER = "https://d-xxxxxxxxxx.awsapps.com/start"
+BEDROCK_SSO_REGION_PLACEHOLDER = "us-east-1"
+BEDROCK_SSO_HINT = (
+    "Sign in with AWS IAM Identity Center: enter the access portal start URL and its home region, then approve "
+    "the code Kolega Code shows in your browser. An AWS access key pair or a Bedrock API key also works."
+)
 MODEL_SLOT_INHERITED = "Using {provider}/{model} (inherited from the active model)."
 MODEL_SLOT_PINNED = "Using {provider}/{model}."
 MODEL_SLOT_HINT = (
@@ -345,6 +357,21 @@ CHATGPT_LOGIN_SUCCESS = "Signed in to ChatGPT as {email} on the {plan} plan."
 CHATGPT_LOGIN_FAILED = "ChatGPT sign-in failed: {error}"
 CHATGPT_LOGIN_SWITCH_FAILED = "Signed in, but could not switch to the ChatGPT provider: {error}"
 CHATGPT_LOGOUT_DONE = "Signed out of ChatGPT. Stored credentials were removed."
+
+# Sign in with AWS (Amazon Bedrock through IAM Identity Center)
+BEDROCK_LOGIN_USAGE = (
+    "Usage: /login bedrock <start-url> <sso-region> — or save both under Settings → Providers first. "
+    "Available providers: {targets}."
+)
+BEDROCK_LOGIN_URL = "If your browser did not open, sign in at:\n{url}"
+BEDROCK_LOGIN_CODE = "Approve the sign-in only if the browser shows this code: {code}"
+BEDROCK_LOGIN_STARTING = "Starting sign-in with AWS…"
+BEDROCK_LOGIN_SUCCESS = "Signed in with AWS Identity Center as {account}/{role}."
+BEDROCK_LOGIN_FAILED = "Sign-in with AWS failed: {error}"
+BEDROCK_LOGIN_SWITCH_FAILED = "Signed in, but could not switch to the Amazon Bedrock provider: {error}"
+BEDROCK_LOGIN_SWITCHED = "Sign-in saved. Select the Amazon Bedrock provider and an AWS region to use it."
+BEDROCK_LOGOUT_NONE = "You are not signed in to AWS Identity Center."
+BEDROCK_LOGOUT_DONE = "Signed out of AWS Identity Center. Stored credentials were removed."
 CHATGPT_LOGOUT_NONE = "You are not signed in to ChatGPT."
 
 # Session quit hint

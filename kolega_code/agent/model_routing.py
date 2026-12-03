@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
 from kolega_code.config import AGENT_ROLE_BY_NAME, AgentConfig, AgentRole, ModelConfig, ModelProvider
+from kolega_code.llm import bedrock
 from kolega_code.llm.specs import (
     MODEL_SPECS,
     default_thinking_effort,
@@ -58,6 +60,13 @@ def provider_is_configured(config: AgentConfig, provider: ModelProvider) -> bool
         return config.openai_chatgpt_tokens is not None
     if provider == ModelProvider.CLOUDFLARE_WORKERS_AI:
         return bool(config.get_api_key(provider)) and bool(config.cloudflare_account_id)
+    if provider == ModelProvider.BEDROCK:
+        if not config.bedrock_region:
+            return False
+        if config.get_api_key(provider) or config.bedrock_sso_tokens is not None:
+            return True
+        # Ambient AWS credentials (environment or shared profile) are resolved per request.
+        return bedrock.auth_kind(os.environ) is not None
     return bool(config.get_api_key(provider))
 
 

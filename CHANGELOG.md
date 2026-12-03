@@ -12,6 +12,31 @@ This project uses GitHub Releases for detailed generated release notes. This fil
   (CVE-2026-141555 / GHSA-vfhw-gfwp-vxfj and CVE-2026-141556 /
   GHSA-5gvf-7wqf-r4cv).
 
+### Added
+
+- **Amazon Bedrock provider (`bedrock`).** Claude, OpenAI GPT, Amazon Nova and
+  the open-weight families on Bedrock through its Converse API, with tool
+  calling, streaming, prompt caching and thinking replay, and no AWS SDK
+  dependency. The catalog is generated from AWS's published API compatibility
+  table (84 models, 18 featured; serverless models only, never Bedrock
+  Marketplace); each model's limits come from its own model card and nothing is
+  borrowed from a sibling. A region is required (`AWS_REGION`). Credentials
+  resolve per request in this order: a Bedrock API key
+  (`AWS_BEARER_TOKEN_BEDROCK`), `/login bedrock` (IAM Identity Center
+  device-code sign-in, exchanged for short-lived SigV4-signed role credentials),
+  AWS access keys from the environment, or a static `~/.aws/credentials`
+  profile. Settings → Providers gains an AWS region field and a "Sign in with
+  AWS" button; the Cloudflare account-ID field and these share one editor.
+  `kolega-code models refresh --provider bedrock` is keyless. Pricing shows as
+  unverified: Bedrock rates are regional and billed through AWS Marketplace.
+
+### Fixed
+
+- Bedrock API keys (`ABSK…`) are redacted from exports, logs and tool output.
+- No test can open a real browser anymore: the suite refuses `webbrowser.open`
+  and fails the offending test. Two AWS sign-in tests had been opening the
+  verification URL on the machine running the tests.
+
 ## 0.60.0 - 2026-12-02
 
 ### Changed

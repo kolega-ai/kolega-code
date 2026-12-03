@@ -153,7 +153,7 @@ class WebFetchTool(StreamingTool):
             "max_retries": rate_limits.max_retries,
             "requests_per_minute": rate_limits.requests_per_minute,
             "tokens_per_minute": rate_limits.tokens_per_minute,
-            "token_manager": self.config.get_chatgpt_token_manager(),
+            "token_manager": self.config.get_token_manager(provider),
             "usage_ledger": getattr(self.caller, "usage_ledger", None),
             "trace_sink": getattr(self.caller, "llm_trace_sink", None),
             **self.config.llm_client_kwargs(self.config.fast_config),

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from kolega_code.config import AgentRole, ModelProvider
+from kolega_code.llm.specs import bedrock_catalog
 from kolega_code.llm.specs import (
     MODEL_SPECS,
     CUSTOM_PROVIDER_PREFIX,
@@ -52,6 +53,7 @@ PROVIDER_LABELS: dict[ModelProvider, str] = {
     ModelProvider.TINKER: "Tinker",
     ModelProvider.PERPLEXITY_AGENT: "Perplexity Agent API",
     ModelProvider.REFUSELESS: "Refuseless",
+    ModelProvider.BEDROCK: "Amazon Bedrock",
 }
 
 # Friendly display names for models. Anything not listed falls back to its raw
@@ -236,6 +238,25 @@ MODEL_LABELS: dict[str, str] = {
     "deepseek-v4.1-flash-abliterated": "DeepSeek V4.1 Flash Abliterated",
     "deepseek-v4.1-flash-fast": "DeepSeek V4.1 Flash Fast",
     "minimax-m3.1-flash": "MiniMax M3.1 Flash",
+    # Amazon Bedrock (Converse API)
+    "anthropic.claude-opus-5": "Claude Opus 5",
+    "anthropic.claude-sonnet-5": "Claude Sonnet 5",
+    "anthropic.claude-fable-5-2": "Claude Fable 5.2",
+    "anthropic.claude-opus-5-5": "Claude Opus 5.5",
+    "anthropic.claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "anthropic.claude-haiku-5-5": "Claude Haiku 5.5",
+    "openai.gpt-6.1-sol": "GPT-6.1 Sol",
+    "openai.gpt-6-sol": "GPT-6 Sol",
+    "openai.gpt-5.6-sol": "GPT-5.6 Sol",
+    "amazon.nova-2-lite-v1:0": "Amazon Nova 2 Lite",
+    "openai.gpt-oss-120b-1:0": "GPT-OSS 120B",
+    "openai.gpt-oss-20b-1:0": "GPT-OSS 20B",
+    "deepseek.v3.2": "DeepSeek V3.2",
+    "qwen.qwen3-coder-next": "Qwen3 Coder Next",
+    "zai.glm-5.3": "GLM-5.3",
+    "zai.glm-5": "GLM-5",
+    "xai.grok-4.7": "Grok 4.7",
+    "minimax.minimax-m2.5": "MiniMax M2.5",
 }
 
 # Per-provider default model used when only a provider is selected. Covers the
@@ -267,6 +288,7 @@ PROVIDER_DEFAULT_MODEL: dict[ModelProvider, str] = {
     ModelProvider.TINKER: "Qwen/Qwen3-8B",
     ModelProvider.PERPLEXITY_AGENT: "openai/gpt-5.6-sol",
     ModelProvider.REFUSELESS: "glm-5.3-abliterated",
+    ModelProvider.BEDROCK: bedrock_catalog.DEFAULT_MODEL,
 }
 
 UI_DEFAULT_PROVIDER = ModelProvider.MOONSHOT.value
@@ -316,6 +338,9 @@ def _api_key_env(provider: ModelProvider) -> str:
         return "TINKER_API_KEY"
     if provider == ModelProvider.PERPLEXITY_AGENT:
         return "PERPLEXITY_API_KEY"
+    if provider == ModelProvider.BEDROCK:
+        # Amazon Bedrock's own name for its bearer API key.
+        return "AWS_BEARER_TOKEN_BEDROCK"
     return f"{provider.value.upper()}_API_KEY"
 
 
