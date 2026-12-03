@@ -46,6 +46,7 @@ FEATURED_MODEL_IDS: tuple[str, ...] = (
     "openai.gpt-6.1-sol",
     "openai.gpt-6-sol",
     "openai.gpt-5.6-sol",
+    "amazon.ergo-1.0",
     "amazon.nova-2-lite-v1:0",
     "openai.gpt-oss-120b-1:0",
     "openai.gpt-oss-20b-1:0",

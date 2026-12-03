@@ -13,7 +13,7 @@
 #
 # GPT-5.x/6.x effort ladders follow https://aws.amazon.com/blogs/machine-learning/introducing-explicit-prompt-caching-for-openai-gpt-5-6-models-on-amazon-bedrock
 #
-# 84 Converse models, 18 featured.
+# 84 Converse models, 19 featured.
 # Featured models are the ones every picker and the sub-agent model catalog
 # show; the rest stay selectable by id (--model, /model, settings.json).
 #
@@ -440,6 +440,43 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "cache_ttl_1h": False,
         "supports_temperature": False,
     },
+    ("bedrock", "amazon.ergo-1.0"): {
+        "context_length": 1000000,
+        "max_completion_tokens": 128000,
+        "input_budget": "window_minus_output",
+        "default_temperature": 1.0,
+        "supports_vision": False,
+        "featured": True,
+        "pricing": {
+            "billing_mode": "pay_as_you_go",
+            "checked_at": "2026-11-01",
+            "conditions": {},
+            "currency": "USD",
+            "exclusions": ["Taxes, account credits/free allowances, and negotiated discounts."],
+            "model": "amazon.ergo-1.0",
+            "pricing_id": "bedrock:amazon.ergo-1.0:2026-11-01",
+            "provider": "bedrock",
+            "rates": {},
+            "reason": "amazon.ergo-1.0: this newly discovered exact route has no reviewed pricing row in the bundled rate card.",
+            "schedules": [],
+            "schema_version": 1,
+            "sources": [
+                {
+                    "checked_at": "2026-11-01",
+                    "model_id": "amazon.ergo-1.0",
+                    "url": "https://aws.amazon.com/bedrock/pricing/",
+                }
+            ],
+            "status": "unverified",
+            "unit": "per_million_tokens",
+        },
+        "bedrock_profiles": {"global": "global.amazon.ergo-1.0", "geo": ["us.amazon.ergo-1.0"]},
+        "bedrock_family": "amazon",
+        "bedrock_lifecycle": "Active",
+        "bedrock_card": "model-card-amazon-ergo-1-0.md",
+        "cache_ttl_1h": False,
+        "supports_temperature": False,
+    },
     ("bedrock", "amazon.nova-2-lite-v1:0"): {
         "context_length": 1000000,
         "max_completion_tokens": 64000,
@@ -860,42 +897,6 @@ BEDROCK_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "bedrock_lifecycle": "Legacy",
         "bedrock_card": "model-card-ai21-labs-jamba-1-5-mini.md",
         "cache_ttl_1h": False,
-    },
-    ("bedrock", "amazon.ergo-1.0"): {
-        "context_length": 1000000,
-        "max_completion_tokens": 128000,
-        "input_budget": "window_minus_output",
-        "default_temperature": 1.0,
-        "supports_vision": False,
-        "pricing": {
-            "billing_mode": "pay_as_you_go",
-            "checked_at": "2026-11-01",
-            "conditions": {},
-            "currency": "USD",
-            "exclusions": ["Taxes, account credits/free allowances, and negotiated discounts."],
-            "model": "amazon.ergo-1.0",
-            "pricing_id": "bedrock:amazon.ergo-1.0:2026-11-01",
-            "provider": "bedrock",
-            "rates": {},
-            "reason": "amazon.ergo-1.0: this newly discovered exact route has no reviewed pricing row in the bundled rate card.",
-            "schedules": [],
-            "schema_version": 1,
-            "sources": [
-                {
-                    "checked_at": "2026-11-01",
-                    "model_id": "amazon.ergo-1.0",
-                    "url": "https://aws.amazon.com/bedrock/pricing/",
-                }
-            ],
-            "status": "unverified",
-            "unit": "per_million_tokens",
-        },
-        "bedrock_profiles": {"global": "global.amazon.ergo-1.0", "geo": ["us.amazon.ergo-1.0"]},
-        "bedrock_family": "amazon",
-        "bedrock_lifecycle": "Active",
-        "bedrock_card": "model-card-amazon-ergo-1-0.md",
-        "cache_ttl_1h": False,
-        "supports_temperature": False,
     },
     ("bedrock", "amazon.nova-lite-v1:0"): {
         "context_length": 300000,
