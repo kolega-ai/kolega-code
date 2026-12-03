@@ -9,6 +9,14 @@ MISTRAL_REASONING = ThinkingEffortSpec(
     mode="mistral_effort",
 )
 
+# Large 4 rejects "none" (probed 2026-12-03: HTTP 400 code 3051 lists low/medium/high)
+# and always reasons; Mistral documents "high" as its omitted-parameter default.
+MISTRAL_ALWAYS_ON_REASONING = ThinkingEffortSpec(
+    options=("low", "medium", "high"),
+    default="high",
+    mode="mistral_effort",
+)
+
 
 def _chat_spec(
     *,
@@ -712,7 +720,7 @@ MISTRAL_SPECS = {
         context_length=1048576,
         default_temperature=1.0,
         supports_vision=True,
-        thinking_effort=MISTRAL_REASONING,
+        thinking_effort=MISTRAL_ALWAYS_ON_REASONING,
         pricing={
             "schema_version": 1,
             "pricing_id": "mistral:mistral-large-4:2026-11-01",
@@ -818,7 +826,7 @@ MISTRAL_SPECS = {
         context_length=1048576,
         default_temperature=1.0,
         supports_vision=True,
-        thinking_effort=MISTRAL_REASONING,
+        thinking_effort=MISTRAL_ALWAYS_ON_REASONING,
         pricing={
             "schema_version": 1,
             "pricing_id": "mistral:mistral-large-4-0:2026-11-01",
@@ -1804,20 +1812,22 @@ MISTRAL_SPECS = {
         },
     ),
     ("mistral", "mistral-large-latest"): _chat_spec(
-        context_length=262144,
-        default_temperature=0.3,
+        context_length=1048576,
+        default_temperature=1.0,
         supports_vision=True,
+        thinking_effort=MISTRAL_ALWAYS_ON_REASONING,
         pricing={
             "schema_version": 1,
-            "pricing_id": "mistral:mistral-large-latest:2026-11-01",
+            "pricing_id": "mistral:mistral-large-latest:2026-12-03",
             "provider": "mistral",
             "model": "mistral-large-latest",
-            "billing_model": "mistral-large-latest",
-            "status": "unpublished",
+            "billing_model": "mistral-large-4",
+            "status": "priced",
             "billing_mode": "pay_as_you_go",
+            "currency": "USD",
             "unit": "per_million_tokens",
-            "checked_at": "2026-11-01",
-            "rates": {},
+            "checked_at": "2026-12-03",
+            "rates": {"input": "0.7", "output": "2.1", "cache_read": "0.07"},
             "default_context": {
                 "service_tier": "standard",
                 "region": "global",
@@ -1828,19 +1838,83 @@ MISTRAL_SPECS = {
                 {
                     "url": "https://docs.mistral.ai/inference/pricing",
                     "model_id": "mistral-large-latest",
-                    "checked_at": "2026-11-01",
+                    "checked_at": "2026-12-03",
                 },
                 {
-                    "url": "https://docs.mistral.ai/models/mistral-large-3-25-12",
+                    "url": "https://docs.mistral.ai/models/mistral-large-4-0",
                     "model_id": "mistral-large-latest",
-                    "checked_at": "2026-11-01",
+                    "checked_at": "2026-12-03",
+                    "billing_model": "mistral-large-4",
+                },
+                {
+                    "url": "https://docs.mistral.ai/inference/regional-inference",
+                    "model_id": "mistral-large-latest",
+                    "checked_at": "2026-12-03",
+                },
+                {
+                    "url": "https://docs.mistral.ai/inference/priority-tier",
+                    "model_id": "mistral-large-latest",
+                    "checked_at": "2026-12-03",
+                },
+                {
+                    "url": "https://docs.mistral.ai/studio/batch-processing",
+                    "model_id": "mistral-large-latest",
+                    "checked_at": "2026-12-03",
                 },
             ],
             "conditions": {},
-            "schedules": [],
-            "exclusions": ["Taxes, negotiated discounts and account-level allowances."],
-            "reason": "mistral-large-latest: the current official rate card does not identify this exact legacy route "
-            "or map it to the priced Large 4/Codestral endpoints. A successor's rate is not an alias proof.",
+            "schedules": [
+                {
+                    "id": "published-0",
+                    "mode": "whole_request",
+                    "when": {"service_tier": ["standard", "standard_only"], "region": "global"},
+                    "rates": {"input": "0.7", "output": "2.1", "cache_read": "0.07"},
+                },
+                {
+                    "id": "published-1",
+                    "mode": "whole_request",
+                    "when": {"service_tier": "batch", "region": "global"},
+                    "rates": {"input": "0.35", "output": "1.05", "cache_read": "0.035"},
+                },
+                {
+                    "id": "published-2",
+                    "mode": "whole_request",
+                    "when": {"service_tier": "priority", "region": "global"},
+                    "rates": {"input": "1.225", "output": "3.675", "cache_read": "0.1225"},
+                },
+                {
+                    "id": "published-3",
+                    "mode": "whole_request",
+                    "when": {"service_tier": "priority", "region": "us"},
+                    "rates": {"input": "1.3475", "output": "4.0425", "cache_read": "0.13475"},
+                },
+                {
+                    "id": "published-4",
+                    "mode": "whole_request",
+                    "when": {"service_tier": "priority", "region": "eu"},
+                    "rates": {"input": "1.3475", "output": "4.0425", "cache_read": "0.13475"},
+                },
+                {
+                    "id": "published-5",
+                    "mode": "whole_request",
+                    "when": {"service_tier": ["standard", "standard_only"], "region": "us"},
+                    "rates": {"input": "0.77", "output": "2.31", "cache_read": "0.077"},
+                },
+                {
+                    "id": "published-6",
+                    "mode": "whole_request",
+                    "when": {"service_tier": ["standard", "standard_only"], "region": "eu"},
+                    "rates": {"input": "0.77", "output": "2.31", "cache_read": "0.077"},
+                },
+            ],
+            "cache_policy": {"cache_read": "separate", "cache_write": "included"},
+            "exclusions": [
+                "Taxes, negotiated discounts and account-level allowances.",
+                "Regional availability is account/model dependent; regional Batch and stateful APIs are unavailable.",
+                "Priority requires model-specific enterprise configuration and the response-confirmed "
+                "served tier; auto routing is not evidence of Priority billing.",
+            ],
+            "requires_schedule": True,
         },
     ),
     # ``mistral-code-latest`` and ``mistral-code-fim-latest`` are aliases of the

@@ -10,7 +10,11 @@ from kolega_code.llm.client import LLMClient
 from kolega_code.llm.providers.mistral import MistralProvider
 from kolega_code.llm.specs import MODEL_SPECS, get_model_specs, supports_vision
 from kolega_code.llm.specs.accessors import resolve_max_input_tokens
-from kolega_code.llm.specs.thinking import build_thinking_request_params, validate_thinking_effort
+from kolega_code.llm.specs.thinking import (
+    build_thinking_request_params,
+    normalize_thinking_effort,
+    validate_thinking_effort,
+)
 from kolega_code.llm.usage import OPENAI_USAGE_PROVIDERS, usage_token_fields
 
 PROVIDER = "mistral"
@@ -23,6 +27,21 @@ REQUIRED_MODELS = {
     "ministral-3b-2512",
     "ministral-8b-2512",
     "ministral-14b-2512",
+}
+# Probed against the live API on 2026-12-03: every other value returned HTTP 400 code 3051.
+# Large 4 always reasons; Mistral documents "high" as its omitted-parameter default.
+PROBED_EFFORT_LADDERS = {
+    "mistral-medium-3-5": (("none", "high"), "none"),
+    "mistral-medium-latest": (("none", "high"), "none"),
+    "mistral-medium": (("none", "high"), "none"),
+    "mistral-medium-3.5": (("none", "high"), "none"),
+    "mistral-medium-3": (("none", "high"), "none"),
+    "mistral-medium-2604": (("none", "high"), "none"),
+    "mistral-small-2603": (("none", "high"), "none"),
+    "mistral-small-latest": (("none", "high"), "none"),
+    "mistral-large-4": (("low", "medium", "high"), "high"),
+    "mistral-large-4-0": (("low", "medium", "high"), "high"),
+    "mistral-large-latest": (("low", "medium", "high"), "high"),
 }
 
 
@@ -69,6 +88,27 @@ def test_medium_and_small_have_vision_and_native_none_high_effort(model: str) ->
     assert build_thinking_request_params(PROVIDER, model, "none") == {"reasoning_effort": "none"}
     assert build_thinking_request_params(PROVIDER, model, "high") == {"reasoning_effort": "high"}
     for unsupported in ("minimal", "low", "medium", "xhigh", "max"):
+        with pytest.raises(ValueError):
+            validate_thinking_effort(PROVIDER, model, unsupported)
+
+
+@pytest.mark.parametrize("model", PROBED_EFFORT_LADDERS)
+def test_bundled_reasoning_ladders_match_the_probed_api(model: str) -> None:
+    options, default = PROBED_EFFORT_LADDERS[model]
+    effort = get_model_specs(PROVIDER, model)["thinking_effort"]
+    assert effort.options == options
+    assert effort.default == default
+    assert effort.mode == "mistral_effort"
+
+
+@pytest.mark.parametrize("model", ["mistral-large-4", "mistral-large-4-0", "mistral-large-latest"])
+def test_large_four_has_vision_and_always_on_low_medium_high_effort(model: str) -> None:
+    assert supports_vision(PROVIDER, model)
+    for effort in ("low", "medium", "high"):
+        assert build_thinking_request_params(PROVIDER, model, effort) == {"reasoning_effort": effort}
+    # An unset effort must resolve to a value the API accepts, not the removed "none".
+    assert normalize_thinking_effort(PROVIDER, model, None) == "high"
+    for unsupported in ("none", "minimal", "xhigh", "max"):
         with pytest.raises(ValueError):
             validate_thinking_effort(PROVIDER, model, unsupported)
 
