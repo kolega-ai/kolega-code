@@ -236,6 +236,7 @@ MODEL_LABELS: dict[str, str] = {
     "openai.gpt-6.1-sol": "GPT-6.1 Sol",
     "openai.gpt-6-sol": "GPT-6 Sol",
     "openai.gpt-5.6-sol": "GPT-5.6 Sol",
+    "amazon.ergo-1.0": "Amazon Ergo 1.0",
     "amazon.nova-2-lite-v1:0": "Amazon Nova 2 Lite",
     "openai.gpt-oss-120b-1:0": "GPT-OSS 120B",
     "openai.gpt-oss-20b-1:0": "GPT-OSS 20B",

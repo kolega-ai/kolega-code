@@ -1219,8 +1219,8 @@ class CommandHandlersMixin(tui_app_base.KolegaAppBase):
             self._notify_user(messages.BLOCK_STOP_BEFORE_MODEL_SWITCH, severity="warning")
             return
         self.settings.set_oauth_token(bedrock.PROVIDER, tokens.model_dump(mode="json"))
-        self.settings.bedrock_sso_start_url = start_url
-        self.settings.bedrock_sso_region = sso_region
+        self.settings.bedrock_sso_start_url = tokens.start_url
+        self.settings.bedrock_sso_region = tokens.sso_region
         self.settings_store.save(self.settings)
         self._add_conversation_entry(
             tui_state.ConversationEntry(

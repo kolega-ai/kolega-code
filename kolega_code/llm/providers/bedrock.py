@@ -64,8 +64,10 @@ _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 _STREAM_EXCEPTION_HEADER = "x-amzn-errortype"
 
 
-def _cache_point(block: ContentBlock, allow_ttl_1h: bool) -> Optional[Dict[str, Any]]:
-    if not block.cache_checkpoint or not block.SUPPORTS_CACHE_CONTROL:
+def _cache_point(
+    block: ContentBlock, allow_ttl_1h: bool, *, allow_cache_points: bool = True
+) -> Optional[Dict[str, Any]]:
+    if not allow_cache_points or not block.cache_checkpoint or not block.SUPPORTS_CACHE_CONTROL:
         return None
     point: Dict[str, Any] = {"type": "default"}
     if allow_ttl_1h and block.cache_ttl == "1h":
@@ -80,7 +82,7 @@ def _render_image(block: ImageBlock) -> Optional[Dict[str, Any]]:
     return {"image": {"format": image_format, "source": {"bytes": block.data}}}
 
 
-def _render_block(block: Any, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def _render_block(block: Any, allow_ttl_1h: bool, *, allow_cache_points: bool = True) -> List[Dict[str, Any]]:
     rendered: List[Dict[str, Any]]
     if isinstance(block, TextBlock):
         rendered = [{"text": block.text}]
@@ -91,7 +93,7 @@ def _render_block(block: Any, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
         tool_input = {"input": block.input} if block.input_kind == "freeform" else block.input
         rendered = [{"toolUse": {"toolUseId": block.id, "name": block.name, "input": tool_input}}]
     elif isinstance(block, ToolResult):
-        rendered = [{"toolResult": _render_tool_result(block, allow_ttl_1h)}]
+        rendered = [{"toolResult": _render_tool_result(block, allow_ttl_1h, allow_cache_points=allow_cache_points)}]
     elif isinstance(block, ThinkingBlock):
         # Converse only accepts reasoning it can verify, so unsigned text is dropped.
         rendered = (
@@ -105,17 +107,21 @@ def _render_block(block: Any, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
         rendered = [{"text": str(block.to_anthropic().get("text", ""))}]
     else:
         rendered = []
-    checkpoint = _cache_point(block, allow_ttl_1h)
+    checkpoint = _cache_point(block, allow_ttl_1h, allow_cache_points=allow_cache_points)
     if checkpoint is not None:
         rendered.append(checkpoint)
     return rendered
 
 
-def _render_tool_result(result: ToolResult, allow_ttl_1h: bool) -> Dict[str, Any]:
+def _render_tool_result(result: ToolResult, allow_ttl_1h: bool, *, allow_cache_points: bool = True) -> Dict[str, Any]:
     if isinstance(result.content, str):
         content: List[Dict[str, Any]] = [{"text": result.content}] if result.content else []
     else:
-        content = [item for block in result.content for item in _render_block(block, allow_ttl_1h)]
+        content = [
+            item
+            for block in result.content
+            for item in _render_block(block, allow_ttl_1h, allow_cache_points=allow_cache_points)
+        ]
     if not content:
         content = [{"text": "Tool execution error" if result.is_error else "(empty result)"}]
     return {
@@ -125,24 +131,34 @@ def _render_tool_result(result: ToolResult, allow_ttl_1h: bool) -> Dict[str, Any
     }
 
 
-def render_system(system: Message, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def render_system(system: Message, allow_ttl_1h: bool, *, allow_cache_points: bool = True) -> List[Dict[str, Any]]:
     content = [TextBlock(text=system.content)] if isinstance(system.content, str) else system.content
-    return [item for block in content for item in _render_block(block, allow_ttl_1h)]
+    return [
+        item for block in content for item in _render_block(block, allow_ttl_1h, allow_cache_points=allow_cache_points)
+    ]
 
 
-def render_messages(messages: MessageHistory, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def render_messages(
+    messages: MessageHistory, allow_ttl_1h: bool, *, allow_cache_points: bool = True
+) -> List[Dict[str, Any]]:
     rendered: List[Dict[str, Any]] = []
     for message in messages:
         if message.role not in ("user", "assistant"):
             continue
         content = [TextBlock(text=message.content)] if isinstance(message.content, str) else message.content
-        blocks = [item for block in content for item in _render_block(block, allow_ttl_1h)]
+        blocks = [
+            item
+            for block in content
+            for item in _render_block(block, allow_ttl_1h, allow_cache_points=allow_cache_points)
+        ]
         if blocks:
             rendered.append({"role": message.role, "content": blocks})
     return rendered
 
 
-def render_tools(tools: List[ToolDefinition], allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def render_tools(
+    tools: List[ToolDefinition], allow_ttl_1h: bool, *, allow_cache_points: bool = True
+) -> List[Dict[str, Any]]:
     rendered: List[Dict[str, Any]] = []
     for tool in tools:
         rendered.append(
@@ -154,21 +170,89 @@ def render_tools(tools: List[ToolDefinition], allow_ttl_1h: bool) -> List[Dict[s
                 }
             }
         )
-        checkpoint = _cache_point(tool, allow_ttl_1h)
+        checkpoint = _cache_point(tool, allow_ttl_1h, allow_cache_points=allow_cache_points)
         if checkpoint is not None:
             rendered.append(checkpoint)
     return rendered
 
 
-def _fold_system(rendered: List[Dict[str, Any]], system: Message, allow_ttl_1h: bool) -> List[Dict[str, Any]]:
+def _fold_system(
+    rendered: List[Dict[str, Any]], system: Message, allow_ttl_1h: bool, *, allow_cache_points: bool = True
+) -> List[Dict[str, Any]]:
     """Prepend the system prompt to the first user turn for models without a system block."""
-    prompt = [block for block in render_system(system, allow_ttl_1h) if "text" in block]
+    prompt = [
+        block for block in render_system(system, allow_ttl_1h, allow_cache_points=allow_cache_points) if "text" in block
+    ]
     folded = [dict(message) for message in rendered]
     for message in folded:
         if message.get("role") == "user":
             message["content"] = [*prompt, *message.get("content", [])]
             return folded
     return [*folded, {"role": "user", "content": prompt}] if folded else [{"role": "user", "content": prompt}]
+
+
+def _has_cache_point_in_blocks(blocks: List[Dict[str, Any]]) -> bool:
+    for block in blocks:
+        if "cachePoint" in block:
+            return True
+        tool_result = block.get("toolResult")
+        if isinstance(tool_result, dict) and _has_cache_point_in_blocks(tool_result.get("content") or []):
+            return True
+    return False
+
+
+def _strip_cache_points_from_blocks(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    cleaned: List[Dict[str, Any]] = []
+    for block in blocks:
+        if "cachePoint" in block:
+            continue
+        tool_result = block.get("toolResult")
+        if isinstance(tool_result, dict) and "content" in tool_result:
+            cleaned.append(
+                {
+                    **block,
+                    "toolResult": {
+                        **tool_result,
+                        "content": _strip_cache_points_from_blocks(tool_result["content"]),
+                    },
+                }
+            )
+        else:
+            cleaned.append(block)
+    return cleaned
+
+
+def _body_has_cache_points(body: Dict[str, Any]) -> bool:
+    if _has_cache_point_in_blocks(body.get("system") or []):
+        return True
+    if any(_has_cache_point_in_blocks(message.get("content") or []) for message in body.get("messages") or []):
+        return True
+    tool_config = body.get("toolConfig")
+    return isinstance(tool_config, dict) and any("cachePoint" in tool for tool in tool_config.get("tools") or [])
+
+
+def _strip_cache_points(body: Dict[str, Any]) -> Dict[str, Any]:
+    cleaned = dict(body)
+    if "system" in cleaned:
+        cleaned["system"] = _strip_cache_points_from_blocks(cleaned["system"])
+    if "messages" in cleaned:
+        cleaned["messages"] = [
+            {**msg, "content": _strip_cache_points_from_blocks(msg.get("content") or [])} for msg in cleaned["messages"]
+        ]
+    tool_config = cleaned.get("toolConfig")
+    if isinstance(tool_config, dict) and "tools" in tool_config:
+        cleaned["toolConfig"] = {
+            **tool_config,
+            "tools": [tool for tool in tool_config["tools"] if "cachePoint" not in tool],
+        }
+    return cleaned
+
+
+def _is_cache_point_rejection(status_code: int, error: LLMError) -> bool:
+    if status_code not in (400, 403):
+        return False
+    text = str(error).lower()
+    return "cachepoint" in text or "prompt caching" in text
 
 
 def converse_url(base_url: str, model_id: str, *, stream: bool) -> str:
@@ -244,13 +328,10 @@ class BedrockStreamWrapper:
             self._provider._build_request, self._messages, self._system, self._params, self._kwargs
         )
         await self._provider.rate_limiter.acquire()
-        self._context, response = await self._provider._send(
-            converse_url(self._provider.base_url_resolved, wire_model, stream=True), body, stream=True
+        model = str(self._kwargs.get("model") or "")
+        self._context, response = await self._provider._send_with_cache_fallback(
+            converse_url(self._provider.base_url_resolved, wire_model, stream=True), body, model=model, stream=True
         )
-        if response.status_code >= 400:
-            error = await self._provider._http_error(response)
-            await self._release()
-            raise error
         # An unknown route answers 200 with a JSON coral envelope instead of an event
         # stream; decoding it as frames only yields a misleading CRC error.
         content_type = response.headers.get("content-type", "").lower()
@@ -430,6 +511,7 @@ class BedrockProvider(BaseLLMProvider):
         self.credential_provider = credential_provider
         self._token_counter = LocalTokenCounter()
         self._client: Optional[httpx.AsyncClient] = None
+        self._cache_points_disabled: set[str] = set()
 
     @property
     def base_url_resolved(self) -> str:
@@ -524,27 +606,46 @@ class BedrockProvider(BaseLLMProvider):
             raise LLMInvalidRequestError(message="BedrockError: a model id is required", provider=self.provider_name)
         catalog = self._catalog(model)
         allow_ttl_1h = bool(catalog.get("cache_ttl_1h", False))
+        raw_cache_points = catalog.get("bedrock_cache_points")
+        if model in self._cache_points_disabled:
+            allowed_cache_fields: set[str] = set()
+        elif raw_cache_points is None:
+            allowed_cache_fields = (
+                {"system", "messages", "tools"} if catalog.get("bedrock_family") == "anthropic" else set()
+            )
+        else:
+            allowed_cache_fields = set(raw_cache_points)
         requested = params.max_completion_tokens if params else None
         inference: Dict[str, Any] = {
             "maxTokens": requested or catalog.get("max_completion_tokens") or FALLBACK_MAX_TOKENS
         }
         if params is not None and params.temperature is not None and catalog.get("supports_temperature", True):
             inference["temperature"] = params.temperature
-        rendered_messages = render_messages(messages, allow_ttl_1h)
+        rendered_messages = render_messages(
+            messages, allow_ttl_1h, allow_cache_points="messages" in allowed_cache_fields
+        )
         if system is not None:
             if catalog.get("supports_system", True):
                 body = {
                     "messages": rendered_messages,
                     "inferenceConfig": inference,
-                    "system": render_system(system, allow_ttl_1h),
+                    "system": render_system(system, allow_ttl_1h, allow_cache_points="system" in allowed_cache_fields),
                 }
             else:
-                body = {"messages": _fold_system(rendered_messages, system, allow_ttl_1h), "inferenceConfig": inference}
+                body = {
+                    "messages": _fold_system(
+                        rendered_messages, system, allow_ttl_1h, allow_cache_points="messages" in allowed_cache_fields
+                    ),
+                    "inferenceConfig": inference,
+                }
         else:
             body = {"messages": rendered_messages, "inferenceConfig": inference}
         tools = list(params.tools or []) if params else []
         if tools:
-            body["toolConfig"] = {"tools": render_tools(tools, allow_ttl_1h), "toolChoice": {"auto": {}}}
+            body["toolConfig"] = {
+                "tools": render_tools(tools, allow_ttl_1h, allow_cache_points="tools" in allowed_cache_fields),
+                "toolChoice": {"auto": {}},
+            }
         if params is not None and params.thinking:
             body.update(build_thinking_request_params(self.provider_name, model, params.thinking))
         for field in _PASSTHROUGH_FIELDS:
@@ -616,6 +717,35 @@ class BedrockProvider(BaseLLMProvider):
             body = {"message": response.text}
         return map_bedrock_error(response.status_code, body, response.headers, provider=self.provider_name)
 
+    async def _send_with_cache_fallback(
+        self, url: str, body: Dict[str, Any], *, model: str, stream: bool
+    ) -> Tuple[Any, httpx.Response]:
+        context, response = await self._send(url, body, stream=stream)
+        if response.status_code < 400:
+            return context, response
+        error = await self._http_error(response)
+        if context is not None:
+            await context.__aexit__(None, None, None)
+        else:
+            await response.aclose()
+        if _is_cache_point_rejection(response.status_code, error) and _body_has_cache_points(body):
+            self._cache_points_disabled.add(model)
+            logger.warning(
+                "Bedrock %s rejected cachePoint (%s); retrying without prompt cache checkpoints",
+                model,
+                error,
+            )
+            cleaned = _strip_cache_points(body)
+            context, response = await self._send(url, cleaned, stream=stream)
+            if response.status_code < 400:
+                return context, response
+            error = await self._http_error(response)
+            if context is not None:
+                await context.__aexit__(None, None, None)
+            else:
+                await response.aclose()
+        raise error
+
     async def generate(
         self,
         messages: MessageHistory,
@@ -625,16 +755,14 @@ class BedrockProvider(BaseLLMProvider):
     ) -> Message:
         wire_model, body = await asyncio.to_thread(self._build_request, messages, system, params, kwargs)
         await self.rate_limiter.acquire()
-        _context, response = await self._send(
-            converse_url(self.base_url_resolved, wire_model, stream=False), body, stream=False
+        model = str(kwargs.get("model") or "")
+        _context, response = await self._send_with_cache_fallback(
+            converse_url(self.base_url_resolved, wire_model, stream=False), body, model=model, stream=False
         )
         try:
-            if response.status_code >= 400:
-                raise await self._http_error(response)
             payload = response.json()
         finally:
             await response.aclose()
-        model = str(kwargs.get("model") or "")
         _raise_for_stop_reason(read_wire(payload, "stopReason"), self.provider_name)
         metadata = bedrock_usage_metadata(read_wire(payload, "usage"))
         publish_observation(observation_from_metadata(metadata, self.provider_name, model, complete=True))
