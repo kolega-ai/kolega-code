@@ -6,6 +6,12 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+### Security
+
+- Updated `lxml-html-clean` to 0.4.7 to address HTML Cleaner XSS advisories
+  (CVE-2026-141555 / GHSA-vfhw-gfwp-vxfj and CVE-2026-141556 /
+  GHSA-5gvf-7wqf-r4cv).
+
 ## 0.60.0 - 2026-12-02
 
 ### Changed
