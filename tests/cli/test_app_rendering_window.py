@@ -193,7 +193,15 @@ async def test_transcript_prepend_never_displays_an_unanchored_frame(
         step = int(app.scroll_sensitivity_y)
         view.scroll_to(y=view.max_scroll_y // 2, animate=False, immediate=True)
         bar = app.query_one("#jump_to_bottom", JumpToBottomBar)
-        await wait_for_layout(pilot, lambda: bar.display and bar.region.height and view.region.bottom <= bar.region.y)
+        await wait_for_layout(
+            pilot,
+            lambda: (
+                bar.display
+                and bar.region.height
+                and view.region.bottom <= bar.region.y
+                and view.outer_size.height == view.region.height
+            ),
+        )
         start_y = 1 if start_near_zero else 2 * view.outer_size.height + 2 * step - 1
 
         def anchor_at_start() -> str | None:
