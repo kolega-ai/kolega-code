@@ -312,6 +312,23 @@ def test_activation_content_wraps_body_and_lists_resources(tmp_path: Path) -> No
     assert "name: resource-skill" not in content
 
 
+def test_skill_parse_reuses_identical_content_and_sees_edits(tmp_path: Path) -> None:
+    from kolega_code.cli.skills import _parse_skill_file
+
+    skill_file = write_skill(tmp_path, "cached-skill") / "SKILL.md"
+    first_metadata, first_body = _parse_skill_file(skill_file)
+    second_metadata, second_body = _parse_skill_file(skill_file)
+
+    assert second_metadata is first_metadata
+    assert second_body == first_body
+
+    skill_file.write_text("---\nname: cached-skill\ndescription: Edited.\n---\n\nEdited body.\n", encoding="utf-8")
+    metadata, body = _parse_skill_file(skill_file)
+
+    assert metadata["description"] == "Edited."
+    assert body == "Edited body."
+
+
 def test_activated_skill_names_scans_text_and_tool_results() -> None:
     history = [
         Message("user", [TextBlock('<skill_content name="one">body</skill_content>')]),
