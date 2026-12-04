@@ -123,6 +123,8 @@ def test_pre_231_git_emulator_resolves_repo_subdir_and_worktree(
 def test_malformed_or_echoed_rev_parse_output_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdout: str
 ) -> None:
+    (tmp_path / ".git").mkdir()
+
     def fake_run(command: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         del args, kwargs
         return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
@@ -150,6 +152,7 @@ def test_git_common_dir_falls_back_to_git_dir_when_flag_is_echoed(
     repo = tmp_path / "repo"
     target = repo.joinpath(*subdir_parts)
     target.mkdir(parents=True)
+    (repo / ".git").mkdir()
     seen_flags: list[str] = []
 
     def fake_run(command: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -181,6 +184,8 @@ def test_git_common_dir_returns_none_when_fallback_echoes_or_fails(
     git_dir_returncode: int,
     git_dir_stdout: str,
 ) -> None:
+    (tmp_path / ".git").mkdir()
+
     def fake_run(command: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         del args, kwargs
         if command[-1] == "--git-common-dir":
@@ -242,6 +247,8 @@ def test_real_git_layouts_resolve_canonical_paths_and_identities(tmp_path: Path)
     ],
 )
 def test_subprocess_errors_return_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    (tmp_path / ".git").mkdir()
+
     def fail(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         del args, kwargs
         raise error
@@ -250,3 +257,15 @@ def test_subprocess_errors_return_none(tmp_path: Path, monkeypatch: pytest.Monke
 
     assert resolve_git_common_dir(tmp_path) is None
     assert resolve_git_worktree_root(tmp_path) is None
+
+
+def test_non_repository_path_does_not_spawn_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        del args, kwargs
+        raise AssertionError("git must not run for a directory that cannot be a repository")
+
+    monkeypatch.setattr("kolega_code.memory.identity.run_subprocess", fail)
+
+    assert resolve_git_common_dir(tmp_path) is None
+    assert resolve_git_worktree_root(tmp_path) is None
+    assert resolve_project_identity(tmp_path).kind == "path"

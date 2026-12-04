@@ -38,7 +38,32 @@ def resolve_project_identity(project_path: Path | str) -> ProjectIdentity:
     return ProjectIdentity("path", f"path:{project}", str(project))
 
 
+def _has_git_metadata(directory: Path) -> bool:
+    """Whether Git could discover a repository from ``directory``.
+
+    ``_run_rev_parse`` runs with ``git_env()``, which removes ``GIT_DIR`` and the
+    other variables that retarget discovery, so a repository is reachable only
+    through a ``.git`` entry (directory or worktree file) in the path's ancestry
+    or when ``directory`` is itself a bare repository.
+    """
+    candidate = directory
+    try:
+        if not candidate.exists():
+            # Let Git report the missing path exactly as it does today.
+            return True
+        if candidate.is_file():
+            candidate = candidate.parent
+        for parent in (candidate, *candidate.parents):
+            if (parent / ".git").exists():
+                return True
+        return (candidate / "HEAD").is_file() and (candidate / "objects").is_dir() and (candidate / "refs").is_dir()
+    except OSError:
+        return True
+
+
 def _run_rev_parse(directory: Path, flag: str) -> str | None:
+    if not _has_git_metadata(directory):
+        return None
     try:
         result = run_subprocess(
             ["git", "-C", str(directory), "rev-parse", flag],
