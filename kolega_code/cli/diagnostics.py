@@ -26,6 +26,7 @@ import zipfile
 from concurrent.futures import CancelledError
 from datetime import datetime, timezone
 from pathlib import Path
+from types import FrameType
 from typing import IO, TYPE_CHECKING, Any, Iterable, Optional
 
 from kolega_code.local_state import ensure_private_dir, ensure_private_file
@@ -185,15 +186,71 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def format_all_thread_stacks() -> str:
-    """All live thread stacks as text — the main-thread frame shows what blocks the loop."""
-    lines: list[str] = []
+class _PreboundedStr(str):
+    """String already bounded by its producer (preserves MainThread in stall dumps)."""
+
+
+def _capture_thread_stack_blocks() -> tuple[str, list[str]]:
     frames = sys._current_frames()
     names = {t.ident: t.name for t in threading.enumerate()}
+    main_tid = threading.main_thread().ident
+    current_tid = threading.get_ident()
+
+    def _block(tid: int, frame: FrameType) -> str:
+        header = f"\n--- thread {names.get(tid, '?')} ({tid}) ---\n"
+        return header + "".join(traceback.format_stack(frame))
+
+    main_block = ""
+    other_items: list[tuple[int, FrameType]] = []
     for tid, frame in frames.items():
-        lines.append(f"\n--- thread {names.get(tid, '?')} ({tid}) ---\n")
-        lines.extend(traceback.format_stack(frame))
-    return "".join(lines)
+        if tid == main_tid:
+            main_block = _block(tid, frame)
+        else:
+            other_items.append((tid, frame))
+    other_items.sort(key=lambda item: item[0] == current_tid)
+    other_blocks = [_block(tid, frame) for tid, frame in other_items]
+    return main_block, other_blocks
+
+
+def _stack_truncation_marker(omitted_chars: int, omitted_threads: int) -> str:
+    if omitted_threads == 1:
+        return f"\n…[truncated: +{omitted_chars} chars, 1 other thread omitted]"
+    if omitted_threads > 1:
+        return f"\n…[truncated: +{omitted_chars} chars, {omitted_threads} other threads omitted]"
+    return f"\n…[truncated: +{omitted_chars} chars]"
+
+
+def _bound_thread_stack_blocks(main_block: str, other_blocks: list[str], max_chars: int) -> str:
+    others = "".join(other_blocks)
+    if not other_blocks or len(main_block) + len(others) <= max_chars:
+        return main_block + others
+
+    starts: list[int] = []
+    pos = 0
+    for block in other_blocks:
+        starts.append(pos)
+        pos += len(block)
+
+    worst_marker = _stack_truncation_marker(len(others), len(other_blocks))
+    avail = max_chars - len(main_block) - len(worst_marker)
+    if avail <= 0:
+        kept = ""
+    else:
+        prefix = others[:avail]
+        cut = prefix.rfind("\n")
+        kept = prefix[:cut].rstrip("\n") if cut >= 0 else ""
+
+    omitted_chars = len(others) - len(kept)
+    omitted_threads = sum(1 for start in starts if start >= len(kept))
+    return main_block + kept + _stack_truncation_marker(omitted_chars, omitted_threads)
+
+
+def format_all_thread_stacks(max_chars: int | None = None) -> str:
+    """All live thread stacks as text — the main-thread frame shows what blocks the loop."""
+    main_block, other_blocks = _capture_thread_stack_blocks()
+    if max_chars is None:
+        return main_block + "".join(other_blocks)
+    return _bound_thread_stack_blocks(main_block, other_blocks, max_chars)
 
 
 class DiagnosticsLog:
@@ -272,6 +329,8 @@ class DiagnosticsLog:
 
     def _bound(self, value: Any) -> Any:
         # Bound very large string blobs for *file size* (not for privacy).
+        if isinstance(value, _PreboundedStr):
+            return str(value)
         if isinstance(value, str) and len(value) > self.MAX_FIELD_CHARS:
             return value[: self.MAX_FIELD_CHARS] + f"…[+{len(value) - self.MAX_FIELD_CHARS} chars]"
         return value
@@ -451,9 +510,13 @@ class ResponsivenessWatchdog:
             self._diag.record("event_loop_stalled", stalled_for_s=round(gap, 1), stacks_omitted=True)
             return
         self._captures += 1
-        stacks = format_all_thread_stacks()
-        self._diag.record("event_loop_stalled", stalled_for_s=round(gap, 1), stacks=stacks)
-        self._diag.write_sidecar("stalls.log", f"# stall at {_now_iso()} (gap {gap:.1f}s)\n{stacks}\n")
+        main_block, other_blocks = _capture_thread_stack_blocks()
+        full_stacks = main_block + "".join(other_blocks)
+        bounded_stacks = _PreboundedStr(
+            _bound_thread_stack_blocks(main_block, other_blocks, self._diag.MAX_FIELD_CHARS)
+        )
+        self._diag.record("event_loop_stalled", stalled_for_s=round(gap, 1), stacks=bounded_stacks)
+        self._diag.write_sidecar("stalls.log", f"# stall at {_now_iso()} (gap {gap:.1f}s)\n{full_stacks}\n")
 
     def _enable_faulthandler(self) -> None:
         # Hard-fault dumps + a manual escape hatch (`kill -USR1 <pid>`) for a wedged process.
