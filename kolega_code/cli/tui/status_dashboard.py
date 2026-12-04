@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 
 class StatusDashboardMixin(tui_app_base.KolegaAppBase):
     _status_usage_snapshot: tuple[UsageLedger, UsageSnapshot] | None = None
+    _last_status_session: tuple[Static, str] | None = None
+    _last_status_dashboard: tuple[Static, str] | None = None
+    _last_status_usage: tuple[Static, str] | None = None
 
     @property
     def _status_session(self) -> Static:
@@ -57,13 +60,26 @@ class StatusDashboardMixin(tui_app_base.KolegaAppBase):
         self._status_state.goal = self._goal_summary()
         self._status_state.loop = self._loop_summary()
         try:
-            self._status_session.update(self._format_session_card())
-            self._status_dashboard.update(self._format_status_dashboard())
+            session_widget = self._status_session
+            session_card = self._format_session_card()
+            if self._last_status_session != (session_widget, session_card):
+                session_widget.update(session_card)
+                self._last_status_session = (session_widget, session_card)
+
+            dashboard_widget = self._status_dashboard
+            dashboard_card = self._format_status_dashboard()
+            if self._last_status_dashboard != (dashboard_widget, dashboard_card):
+                dashboard_widget.update(dashboard_card)
+                self._last_status_dashboard = (dashboard_widget, dashboard_card)
+
+            usage_widget = self._status_usage
             usage_lines = self._usage_summary_lines()
-            self._status_usage.update(usage_lines)
-            self.query_one("#status_usage_section").set_class(
-                usage_lines == messages.STATUS_USAGE_EMPTY_MESSAGE, "empty-state"
-            )
+            if self._last_status_usage != (usage_widget, usage_lines):
+                usage_widget.update(usage_lines)
+                self._last_status_usage = (usage_widget, usage_lines)
+                self.query_one("#status_usage_section").set_class(
+                    usage_lines == messages.STATUS_USAGE_EMPTY_MESSAGE, "empty-state"
+                )
         except Exception:
             return
 
