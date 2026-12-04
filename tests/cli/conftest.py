@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -12,6 +13,24 @@ from textual import _wait as textual_wait
 from textual.pilot import Pilot
 
 from kolega_code.cli.app import KolegaCodeApp
+
+from . import _textual_style_cache
+
+# Each test mounts a new app, but the same screens produce the same computed
+# node rules; reuse them across apps instead of re-running selector matching.
+if os.environ.get("KOLEGA_TEST_STYLE_CACHE", "1") != "0":
+    _textual_style_cache.install()
+
+_style_cache_module: str | None = None
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Drop the rule cache between modules so a worker retains one module's apps."""
+    global _style_cache_module
+    module = str(item.path)
+    if module != _style_cache_module:
+        _style_cache_module = module
+        _textual_style_cache.clear()
 
 
 # Pilot.pause() waits for CPU idle in SLEEP_GRANULARITY sleeps. TUI tests pause
