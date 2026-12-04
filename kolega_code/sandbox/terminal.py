@@ -360,22 +360,6 @@ class SandboxTerminalManager(TerminalManager):
                     }
         return result
 
-    async def get_last_command(self, terminal_id: str) -> str:
-        """Get the last command sent to a terminal."""
-        if terminal_id not in self.terminals:
-            raise KeyError(f"Terminal {terminal_id} not found")
-
-        terminal_info = self.terminals[terminal_id]
-        return terminal_info.get("last_command", "")
-
-    async def get_last_command_purpose(self, terminal_id: str) -> str:
-        """Get the purpose of the last command sent to a terminal."""
-        if terminal_id not in self.terminals:
-            raise KeyError(f"Terminal {terminal_id} not found")
-
-        terminal_info = self.terminals[terminal_id]
-        return terminal_info.get("last_command_purpose", "")
-
     def _handle_cd_command(self, command: str, current_dir: str, terminal_info: Dict[str, Any]) -> None:
         """
         Check if command is a cd command and update terminal's working directory if so.
@@ -963,121 +947,6 @@ class SandboxTerminalManager(TerminalManager):
         finally:
             self._command_tasks.pop(command_id, None)
 
-    def read_output(self, terminal_id: str, num_chars: int = 1024, offset: int = 0) -> str:
-        """
-        Read characters from a terminal's output buffer.
-
-        Args:
-            terminal_id: ID of the terminal to read output from
-            num_chars: Number of characters to read (default: 1024).
-            offset: Number of characters from the end to start reading from (default: 0).
-
-        Returns:
-            The requested characters from the terminal's output buffer.
-
-        Raises:
-            KeyError: If terminal doesn't exist
-        """
-        if terminal_id not in self.terminals:
-            raise KeyError(f"Terminal {terminal_id} not found")
-
-        full_output = ""
-        for output in self.outputs[terminal_id]:
-            if output["type"] == "command":
-                full_output += f"$ {output['data']}\n"
-            elif output["type"] in ["stdout", "stderr"]:
-                full_output += output["data"]
-                if not output["data"].endswith("\n"):
-                    full_output += "\n"
-            elif output["type"] == "exit":
-                full_output += f"{output['data']}\n"
-
-        # Apply offset and num_chars logic similar to LocalTerminalManager
-        total_chars = len(full_output)
-
-        if total_chars == 0:
-            return ""
-
-        if offset == 0:
-            if total_chars <= num_chars:
-                return full_output
-            else:
-                return full_output[-num_chars:]
-        else:
-            # With offset: read num_chars characters starting from (end - offset - num_chars)
-            start_pos = max(0, total_chars - offset - num_chars)
-            end_pos = max(0, total_chars - offset)
-
-            if start_pos >= end_pos:
-                return ""
-
-            return full_output[start_pos:end_pos]
-
-    def get_command_status(self, terminal_id: str, command_id: str) -> dict:
-        """
-        Get the status of a specific command.
-
-        Args:
-            terminal_id: ID of the terminal
-            command_id: ID of the command to check
-
-        Returns:
-            Dictionary containing command status information
-
-        Raises:
-            KeyError: If terminal doesn't exist
-        """
-        if terminal_id not in self.terminals:
-            raise KeyError(f"Terminal {terminal_id} not found")
-
-        if command_id not in self.command_history:
-            return {"status": "not_found"}
-
-        command_info = self.command_history[command_id]
-
-        if "end_time" in command_info:
-            duration = (command_info["end_time"] - command_info["start_time"]).total_seconds()
-        else:
-            duration = (datetime.now(timezone.utc) - command_info["start_time"]).total_seconds()
-
-        return {
-            "status": command_info["status"],
-            "command": command_info["command"],
-            "purpose": command_info.get("purpose"),
-            "duration": duration,
-            "return_code": command_info.get("return_code"),
-            "child_pids": [],
-        }
-
-    async def get_terminal_status(self, terminal_id: str) -> dict:
-        """
-        Get comprehensive status of a terminal including active commands.
-
-        Args:
-            terminal_id: ID of the terminal to check
-
-        Returns:
-            Dictionary containing terminal status and active commands
-
-        Raises:
-            KeyError: If terminal doesn't exist
-        """
-        if terminal_id not in self.terminals:
-            raise KeyError(f"Terminal {terminal_id} not found")
-
-        terminal_info = self.terminals[terminal_id]
-
-        active_commands = {}
-        for cmd_id, cmd_info in terminal_info["active_commands"].items():
-            active_commands[cmd_id] = self.get_command_status(terminal_id, cmd_id)
-
-        return {
-            "running": True,  # Sandbox terminals are always "running"
-            "ready_for_commands": len(active_commands) == 0,
-            "active_commands": active_commands,
-            "last_command": terminal_info.get("last_command", ""),
-        }
-
     async def cleanup_all(self):
         """Clean up all terminals - useful for interrupt handling"""
         print(f"Cleaning up {len(self.terminals)} terminal(s)")
@@ -1096,47 +965,6 @@ class SandboxTerminalManager(TerminalManager):
         self.command_history.clear()
         self._output_accumulators.clear()
         self._command_tasks.clear()
-
-    async def get_output(self, terminal_id: str, **kwargs) -> str:
-        """
-        Get output from a terminal.
-
-        Args:
-            terminal_id: ID of the terminal
-            **kwargs: Optional filters (last_n_lines, since_timestamp, etc.)
-
-        Returns:
-            Terminal output as string
-
-        Raises:
-            KeyError: If terminal doesn't exist
-        """
-        if terminal_id not in self.terminals:
-            raise KeyError(f"Terminal {terminal_id} not found")
-
-        outputs = self.outputs[terminal_id]
-
-        last_n_lines = kwargs.get("last_n_lines")
-        since_timestamp = kwargs.get("since_timestamp")
-
-        filtered_outputs = outputs
-
-        if since_timestamp:
-            filtered_outputs = [o for o in filtered_outputs if o["timestamp"] > since_timestamp]
-
-        lines = []
-        for output in filtered_outputs:
-            if output["type"] in ["stdout", "stderr"]:
-                lines.append(output["data"])
-            elif output["type"] == "command":
-                lines.append(f"$ {output['data']}")
-            elif output["type"] == "exit":
-                lines.append(output["data"])
-
-        if last_n_lines and len(lines) > last_n_lines:
-            lines = lines[-last_n_lines:]
-
-        return "\n".join(lines)
 
     async def close_terminal(self, terminal_id: str) -> None:
         """
@@ -1170,21 +998,3 @@ class SandboxTerminalManager(TerminalManager):
             accumulator.finalize()
         self._output_accumulators.clear()
         self._command_tasks.clear()
-
-    async def list_terminals(self) -> Dict[str, Any]:
-        """
-        Get information about all terminals.
-
-        Returns:
-            Dictionary mapping terminal IDs to terminal info
-        """
-        result = {}
-        for terminal_id, info in self.terminals.items():
-            result[terminal_id] = {
-                "created_at": info["created_at"].isoformat(),
-                "cwd": info["cwd"],
-                "has_running_process": info.get("process") is not None,
-                "running": True,  # Match LocalTerminalManager format
-                "last_command": info.get("last_command", ""),
-            }
-        return result
