@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import os
 from pathlib import Path
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, List, Optional, Sequence, Union
@@ -32,11 +33,9 @@ if TYPE_CHECKING:
 # collapsed wrong-name arguments onto these by the time they are expanded.
 FILE_TOOL_PATH_PARAMS = frozenset({"path", "file_path", "rename"})
 
-# Built-in tools whose path arguments may reference the session scratchpad as
-# ``$KOLEGA_SCRATCHPAD``. The dispatch choke point (``Tool.call``) expands
-# those references to the caller's real scratchpad directory before the
-# handler runs, so a literal ``$KOLEGA_SCRATCHPAD`` directory can never appear
-# in the workspace when the model passes the shell spelling to a file tool.
+# Built-in tools whose path arguments expand ``$KOLEGA_SCRATCHPAD`` and leading
+# ``~``/``~/`` at the dispatch choke point (``Tool.call``) before the handler
+# runs, so shell-style references work consistently across every file tool.
 FILE_TOOLS_WITH_PATH_PARAMS = frozenset(
     {
         "write",
@@ -50,6 +49,13 @@ FILE_TOOLS_WITH_PATH_PARAMS = frozenset(
         "hashline_write",
     }
 )
+
+
+def _expand_home_reference(path: str) -> str:
+    """Expand a leading ``~`` or ``~/`` (or ``~\\`` on Windows) to the user's home directory."""
+    if path == "~" or path.startswith("~/") or (os.sep == "\\" and path.startswith("~\\")):
+        return os.path.expanduser(path)
+    return path
 
 
 @dataclass(frozen=True)
@@ -316,12 +322,13 @@ class ToolCollection(LogMixin):
 
         self.project_path = Path(project_path) if isinstance(project_path, str) else project_path
 
-        if filesystem is None:
-            from kolega_code.services.file_system import LocalFileSystem
+        from kolega_code.services.file_system import LocalFileSystem
 
+        if filesystem is None:
             self.filesystem = LocalFileSystem(root_path=self.project_path)
         else:
             self.filesystem = filesystem
+        self._is_local_filesystem = isinstance(self.filesystem, LocalFileSystem)
 
         if terminal_manager is None:
             from kolega_code.services.terminal import LocalTerminalManager
@@ -1336,22 +1343,21 @@ class ToolCollection(LogMixin):
             and not workflow_dispatch,
             log_debug=self._log_alias_hit,
             path_params=path_params,
-            path_expander=self._expand_scratchpad_path if path_params else None,
+            path_expander=self._expand_tool_path if path_params else None,
         )
 
-    def _expand_scratchpad_path(self, path: str) -> str:
-        """Expand a ``$KOLEGA_SCRATCHPAD`` reference to the caller's scratchpad.
+    def _expand_tool_path(self, path: str) -> str:
+        """Expand ``$KOLEGA_SCRATCHPAD`` and leading ``~``/``~/`` in file-tool path arguments.
 
-        Applied at the dispatch choke point to file-tool path arguments, so a
-        literal ``$KOLEGA_SCRATCHPAD`` directory is never created in the
-        workspace when the model passes the shell spelling to a file tool.
-        Callers without a real scratchpad directory (including plain Mocks in
-        tests) leave the path untouched.
+        Home expansion is limited to local filesystems so a host home directory
+        is never injected into a remote sandbox.
         """
         scratchpad = getattr(self.caller, "scratchpad_dir", None)
-        if not isinstance(scratchpad, (str, Path)):
-            return path
-        return expand_scratchpad_reference(path, scratchpad)
+        if isinstance(scratchpad, (str, Path)):
+            path = expand_scratchpad_reference(path, scratchpad)
+        if self._is_local_filesystem:
+            path = _expand_home_reference(path)
+        return path
 
     async def _log_alias_hit(self, message: str) -> None:
         """Debug log_message sink for Tool param-alias hits (trajectory mining)."""
