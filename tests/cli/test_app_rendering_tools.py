@@ -584,6 +584,10 @@ async def test_tool_result_bodies_are_built_only_when_disclosed(
         assert disclosure.collapsed and "0.py" in disclosure.title
         bodies = list(app.query(".tool-body").results(Static))
         assert (len(bodies), sum(len(str(body.content)) for body in bodies)) == (0, 0)
+        assert not app.query(".tool-preview")
+        assert not app.query(".tool-command-preview")
+        assert not app.query(".tool-details")
+        assert len(list(widget.walk_children())) == 3
 
         first.full_content = "Current [literal] result\n" + first.full_content
         widget.refresh_content()
@@ -652,7 +656,13 @@ async def test_tool_edit_preview_stays_between_title_and_expanded_output(
     async with app.run_test(size=(100, 45)) as pilot:
         app.conversation_entries = [entry]
         app._render_conversation()
-        await pilot.pause()
+        await wait_for_layout(
+            pilot,
+            lambda: any(
+                w.entry is entry and any(p.display and p.region.height > 0 for p in w.query(".tool-preview"))
+                for w in app.query(ToolEntryWidget)
+            ),
+        )
 
         widget = app.query(ToolEntryWidget).last()
         collapsible = widget.query_one(Collapsible)
