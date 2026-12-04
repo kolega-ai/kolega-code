@@ -50,6 +50,12 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ### Fixed
 
+- A session no longer gets stuck after a network outage. When a connection failure
+  had used up its retries, or a turn was cancelled during the retry backoff, every
+  later prompt in that session failed instantly with "timed out while processing
+  this request" until the app was restarted: the retry budget and attempt count
+  from the failed turn were never cleared. Each turn now starts with a fresh retry
+  budget.
 - Bedrock API keys (`ABSK…`) are redacted from exports, logs and tool output.
 - No test can open a real browser anymore: the suite refuses `webbrowser.open`
   and fails the offending test. Two AWS sign-in tests had been opening the
