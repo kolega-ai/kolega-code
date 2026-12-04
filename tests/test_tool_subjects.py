@@ -365,6 +365,40 @@ def test_command_display_snapshots_environment_once(monkeypatch: pytest.MonkeyPa
     assert len(calls) == 1
 
 
+def test_subject_snapshots_environment_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subject's redaction passes must share one environment snapshot."""
+    real_values = secrets._environment_values
+    calls: list[int] = []
+
+    def counting_values() -> list[str]:
+        calls.append(1)
+        return real_values()
+
+    monkeypatch.setattr(secrets, "_environment_values", counting_values)
+    subject = " ".join(["ordinary", "search", "words"] * 400)
+
+    assert sanitize_tool_subject(subject) == subject[: MAX_SUBJECT_LENGTH - 1] + "…"
+    assert len(calls) == 1
+
+
+def test_plain_subject_redacts_in_one_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An already-redacted plain subject is not scanned again for secrets."""
+    real_detect = secrets.detect_secrets
+    calls: list[int] = []
+
+    def counting_detect(
+        text: str, extra_values: Iterable[str] | None = None, *, include_environment: bool = False
+    ) -> tuple[secrets.SecretFinding, ...]:
+        calls.append(1)
+        return real_detect(text, extra_values, include_environment=include_environment)
+
+    monkeypatch.setattr(secrets, "detect_secrets", counting_detect)
+    subject = " ".join(["ordinary", "search", "words"] * 400)
+
+    assert sanitize_tool_subject(subject) == subject[: MAX_SUBJECT_LENGTH - 1] + "…"
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(
     "command",
     [

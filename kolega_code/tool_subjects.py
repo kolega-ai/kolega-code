@@ -262,16 +262,18 @@ def _program_is_interpreter(token: str) -> bool:
     return program in _INTERPRETERS or (program.startswith("python") and _PYTHON_PROGRAM.fullmatch(program) is not None)
 
 
-def _safe_command_parts(text: str, values: tuple[str, ...]) -> str:
+def _safe_command_parts(text: str, values: tuple[str, ...], *, assume_redacted: bool = False) -> str:
     """Suppress from the first suspect argument, including malformed quotes.
 
     Tokenization is only for inspection. Ordinary commands keep their original
     quoting; a redacted prefix may be re-quoted, and is never meant for execution.
+    ``assume_redacted`` says the caller already redacted this exact text; dequoting
+    can still join a split secret, so that branch drops the assumption.
     """
     # Shell expansions and heredocs can contain whole programs or file bodies.
     embedded = _EMBEDDED.search(text)
     if embedded:
-        prefix = _safe_command_parts(text[: embedded.start()], values)
+        prefix = _safe_command_parts(text[: embedded.start()], values, assume_redacted=assume_redacted)
         return f"{prefix} {SECRET_PLACEHOLDER}".strip()
 
     if _SHELL_SPECIAL.search(text) is None and "//" not in text:
@@ -279,11 +281,14 @@ def _safe_command_parts(text: str, values: tuple[str, ...]) -> str:
         # str.split(), and no URL can hide in a dequoted argument.
         tokens = text.split()
         if "=" not in text and ":" not in text and "-" not in text:
+            if assume_redacted:
+                return text
             # No token can be an assignment, header, flag or payload.
             decoded = shlex.join(tokens)
-            redacted = _redact(decoded, values)
+            redacted = _redact(decoded, values, include_environment=False)
             return redacted if redacted != decoded else text
     else:
+        assume_redacted = False
         try:
             # Dequoting can join slashes ("/'" + "/") into a URL, so inspect the
             # split form even when the raw text has no literal "//".
@@ -350,10 +355,12 @@ def _safe_command_parts(text: str, values: tuple[str, ...]) -> str:
         if assignment or header or separated_value or long_flag or short_flag or curl_payload or inline_code:
             prefix = shlex.join(tokens[:index])
             return f"{prefix} {SECRET_PLACEHOLDER}".strip()
+    if assume_redacted:
+        return text
     # Shell quotes/backslashes can also split a known secret. Preserve ordinary
     # display quoting unless this second inspection actually changes something.
     decoded = shlex.join(tokens)
-    redacted = _redact(decoded, values)
+    redacted = _redact(decoded, values, include_environment=False)
     if redacted != decoded:
         return redacted
     return text
@@ -392,11 +399,19 @@ def sanitize_tool_subject(subject: object, *, secret_values: Iterable[str] = ())
     values = _secret_values(secret_values)
     if values is None:
         return ""
+    # Snapshot environment secrets once: each redaction pass would otherwise
+    # rescan os.environ for the same values.
+    values = (*values, *secrets._environment_values())
     # Redact both before and after control removal, to handle configured values
     # containing controls as well as controls inserted into recognizable tokens.
-    text = _clean(_redact(text, values))
-    text = _safe_command_parts(text, values)
-    text = " ".join(_clean(_redact(text, values)).split())
+    redacted = _redact(text, values, include_environment=False)
+    cleaned = _clean(redacted)
+    already_clean = redacted == text and cleaned == redacted
+    text = _safe_command_parts(cleaned, values, assume_redacted=already_clean)
+    if already_clean and text is cleaned:
+        text = " ".join(text.split())
+    else:
+        text = " ".join(_clean(_redact(text, values, include_environment=False)).split())
     if len(text) > MAX_SUBJECT_LENGTH:
         return text[: MAX_SUBJECT_LENGTH - 1] + "…"
     return text
