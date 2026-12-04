@@ -13,6 +13,11 @@ from textual.pilot import Pilot
 
 from kolega_code.cli.app import KolegaCodeApp
 
+from ._textual_css_cache import install as install_textual_css_cache
+
+# Every TUI test builds an app with the same CSS sources; parse each once per worker.
+install_textual_css_cache()
+
 
 # Pilot.pause() waits for CPU idle in SLEEP_GRANULARITY sleeps. TUI tests pause
 # thousands of times, so the stock 20 ms interval is a large share of a fast
