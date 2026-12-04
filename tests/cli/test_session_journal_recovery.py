@@ -662,3 +662,126 @@ def test_tuple_content_matches_persisted_json_arrays(journal: SessionJournal, ev
     assert [item.tool_use_id for item in snapshot.missing] == (["next"] if event_type == "assistant.message" else [])
     journal.read_events()
     assert journal._root_recovery_snapshot() == snapshot
+
+
+@pytest.mark.parametrize("continuation", [False, True])
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+def test_finish_turn_does_not_scan_journal_on_first_attempt(
+    journal: SessionJournal,
+    monkeypatch: pytest.MonkeyPatch,
+    continuation: bool,
+    status: str,
+) -> None:
+    for _ in range(100):
+        journal.append("ui.assistant_delta", actor="assistant", payload={"text": "x" * 1024})
+    recorder = SessionRecorder(journal, recover=False)
+    counts = _count_scans(journal, monkeypatch)
+
+    if continuation:
+        turn_id = recorder.start_continuation_turn()
+    else:
+        turn_id = recorder.start_turn(Message(role="user", content=[TextBlock("work")]))
+    recorder.finish_turn(status, error="boom" if status == "failed" else None)
+
+    assert counts == {"reads": 0, "bytes": 0, "parses": 0, "loads": 0}
+    assert recorder.current_turn_id is None
+    terminals = [
+        event for event in journal.read_events() if event.turn_id == turn_id and event.event_type == f"turn.{status}"
+    ]
+    assert len(terminals) == 1
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+@pytest.mark.parametrize("retry_via_finish", [False, True])
+def test_finish_turn_retry_uses_incremental_cache_when_tail_is_clean(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ambiguous: bool,
+    retry_via_finish: bool,
+) -> None:
+    journal = SessionJournal("recovery", tmp_path)
+    journal.start_epoch("test")
+    for _ in range(100):
+        journal.append("ui.assistant_delta", actor="assistant", payload={"text": "x" * 1024})
+    journal.read_events(repair_tail=False)
+    recorder = SessionRecorder(journal, recover=False)
+    turn_id = recorder.start_turn(Message(role="user", content=[TextBlock("work")]))
+
+    original_write = journal._write_event_locked
+
+    def fail_terminal(event: SessionEvent) -> None:
+        if event.event_type == "turn.cancelled":
+            if ambiguous:
+                original_write(event)
+            raise SessionJournalError("terminal write failed")
+        original_write(event)
+
+    monkeypatch.setattr(journal, "_write_event_locked", fail_terminal)
+    with pytest.raises(SessionJournalError, match="terminal write failed"):
+        recorder.finish_turn("cancelled", reason="user stop")
+    monkeypatch.setattr(journal, "_write_event_locked", original_write)
+
+    counts = _count_scans(journal, monkeypatch)
+    if retry_via_finish:
+        recorder.finish_turn("failed", error="must not replace original intent")
+    else:
+        recorder.retry_pending_turn_terminal()
+
+    assert counts["reads"] == 0
+    assert counts["bytes"] == 0
+    assert counts["parses"] == 0
+    assert counts["loads"] == 1
+    assert recorder.current_turn_id is None
+    events = journal.read_events()
+    assert [event.seq for event in events] == list(range(1, len(events) + 1))
+    terminals = [event for event in events if event.turn_id == turn_id and event.event_type.startswith("turn.")]
+    assert [event.event_type for event in terminals] == ["turn.started", "turn.cancelled"]
+    assert terminals[1].payload["reason"] == "user stop"
+
+
+def test_finish_turn_retry_repairs_torn_tail_when_rollback_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = SessionJournal("recovery", tmp_path)
+    journal.start_epoch("test")
+    for _ in range(50):
+        journal.append("ui.assistant_delta", actor="assistant", payload={"text": "x" * 256})
+    journal.read_events(repair_tail=False)
+    recorder = SessionRecorder(journal, recover=False)
+    turn_id = recorder.start_turn(Message(role="user", content=[TextBlock("work")]))
+
+    real_write = os.write
+
+    def partial(fd: int, data: bytes) -> int:
+        return real_write(fd, data[:27])
+
+    def fail_rollback(_fd: int, _length: int) -> None:
+        raise OSError("rollback unavailable")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(os, "write", partial)
+        faults.setattr(os, "ftruncate", fail_rollback)
+        with pytest.raises(SessionJournalError, match="Short event write"):
+            recorder.finish_turn("completed")
+
+    assert not journal.events_path.read_bytes().endswith(b"\n")
+    recorder.retry_pending_turn_terminal()
+
+    assert recorder.current_turn_id is None
+    assert journal.events_path.read_bytes().endswith(b"\n")
+    events = journal.read_events()
+    assert [event.seq for event in events] == list(range(1, len(events) + 1))
+    terminals = [event for event in events if event.turn_id == turn_id and event.event_type == "turn.completed"]
+    assert len(terminals) == 1
+
+
+def test_mutating_read_events_result_does_not_corrupt_parsed_prefix_cache(tmp_path: Path) -> None:
+    journal = SessionJournal("recovery", tmp_path)
+    journal.start_epoch("test")
+    journal.append("ui.assistant_delta", actor="assistant", payload={"text": "first"})
+    first_read = journal.read_events(repair_tail=True)
+    first_read.clear()
+
+    journal.append("ui.assistant_delta", actor="assistant", payload={"text": "second"})
+    second_read = journal.read_events(repair_tail=False)
+    assert [event.seq for event in second_read] == [1, 2, 3]

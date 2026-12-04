@@ -50,6 +50,10 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ### Fixed
 
+- Turn completion no longer re-reads and re-parses the entire session journal on
+  every turn end. `SessionRecorder.finish_turn` now appends directly on the
+  first attempt, and genuine retries read incrementally from the parsed-prefix
+  cache unless a torn tail requires full repair.
 - A session no longer gets stuck after a network outage. When a connection failure
   had used up its retries, or a turn was cancelled during the retry backoff, every
   later prompt in that session failed instantly with "timed out while processing
