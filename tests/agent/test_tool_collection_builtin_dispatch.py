@@ -243,3 +243,96 @@ class TestScratchpadPathExpansion:
 
         assert result == "Wrote $KOLEGA_SCRATCHPAD/x.txt"
         tool_collection.edit_tool.write.assert_called_once_with("$KOLEGA_SCRATCHPAD/x.txt", "hi")
+
+
+@pytest.mark.asyncio
+class TestHomePathExpansion:
+    """File-tool path arguments expand leading ~ and ~/ at the dispatch choke point (#1280)."""
+
+    @pytest.fixture
+    def real_collection(
+        self, project_path: Path, mock_connection_manager: AsyncMock, agent_config: AgentConfig, mock_base_agent: Mock
+    ) -> ToolCollection:
+        mock_base_agent.current_tool_execution_id = "test-call-id"
+        mock_base_agent.scratchpad_dir = None
+        return ToolCollection(
+            project_path, "test_workspace", str(uuid.uuid4()), mock_connection_manager, agent_config, mock_base_agent
+        )
+
+    async def test_read_expands_tilde_path(
+        self, real_collection: ToolCollection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_home = tmp_path / "home"
+        note = fake_home / "probe" / "note.txt"
+        note.parent.mkdir(parents=True)
+        note.write_text("from home\n", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(fake_home))
+
+        result = await real_collection.call("read", file_path="~/probe/note.txt")
+
+        assert str(note) in result
+        assert "from home" in result
+
+    async def test_write_and_edit_expand_tilde_and_never_create_literal_tilde_dir(
+        self, real_collection: ToolCollection, project_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_home = tmp_path / "home"
+        (fake_home / "probe").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(fake_home))
+
+        write_result = await real_collection.call("write", path="~/probe/code.py", content="value = 1\n")
+        assert str(fake_home / "probe" / "code.py") in write_result
+        assert (fake_home / "probe" / "code.py").read_text(encoding="utf-8") == "value = 1\n"
+        assert not (project_path / "~").exists()
+
+        block = "<<<<<<< SEARCH\nvalue = 1\n=======\nvalue = 2\n>>>>>>> REPLACE"
+        edit_result = await real_collection.call("edit", path="~/probe/code.py", block=block)
+        assert str(fake_home / "probe" / "code.py") in edit_result
+        assert (fake_home / "probe" / "code.py").read_text(encoding="utf-8") == "value = 2\n"
+
+    async def test_only_leading_tilde_or_tilde_slash_is_expanded(
+        self, tool_collection: AsyncMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(fake_home))
+
+        for untouched in ("~otheruser/file.txt", "~backup.txt", "sub/~/file.txt"):
+            tool_collection.edit_tool.write.reset_mock()
+            tool_collection.edit_tool.write.return_value = f"Wrote {untouched}"
+            await tool_collection.call("write", path=untouched, content="hi")
+            tool_collection.edit_tool.write.assert_called_once_with(untouched, "hi")
+
+        tool_collection.read_file_tool.read.reset_mock()
+        tool_collection.read_file_tool.read.return_value = "ok"
+        await tool_collection.call("read", file_path="~")
+        assert tool_collection.read_file_tool.read.call_args.kwargs["file_path"] == str(fake_home)
+
+    async def test_non_local_filesystem_does_not_expand_tilde(
+        self,
+        project_path: Path,
+        mock_connection_manager: AsyncMock,
+        agent_config: AgentConfig,
+        mock_base_agent: Mock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from kolega_code.services.file_system import FileSystem
+
+        monkeypatch.setenv("HOME", str(tmp_path / "host-home"))
+        sandbox_fs = Mock(spec=FileSystem)
+        collection = ToolCollection(
+            project_path,
+            "test_workspace",
+            str(uuid.uuid4()),
+            mock_connection_manager,
+            agent_config,
+            mock_base_agent,
+            filesystem=sandbox_fs,
+        )
+        read_mock = AsyncMock()
+        read_mock.read.return_value = "ok"
+        collection.read_file_tool = read_mock
+
+        await collection.call("read", file_path="~/probe/note.txt")
+
+        assert read_mock.read.call_args.kwargs["file_path"] == "~/probe/note.txt"
