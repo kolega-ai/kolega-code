@@ -44,7 +44,7 @@ def _has_git_metadata(directory: Path) -> bool:
     ``_run_rev_parse`` runs with ``git_env()``, which removes ``GIT_DIR`` and the
     other variables that retarget discovery, so a repository is reachable only
     through a ``.git`` entry (directory or worktree file) in the path's ancestry
-    or when ``directory`` is itself a bare repository.
+    or a bare repository at ``directory`` or above it.
     """
     candidate = directory
     try:
@@ -56,7 +56,9 @@ def _has_git_metadata(directory: Path) -> bool:
         for parent in (candidate, *candidate.parents):
             if (parent / ".git").exists():
                 return True
-        return (candidate / "HEAD").is_file() and (candidate / "objects").is_dir() and (candidate / "refs").is_dir()
+            if (parent / "HEAD").is_file() and (parent / "objects").is_dir() and (parent / "refs").is_dir():
+                return True
+        return False
     except OSError:
         return True
 

@@ -205,6 +205,7 @@ def test_real_git_layouts_resolve_canonical_paths_and_identities(tmp_path: Path)
     repo_link = tmp_path / "repo-link"
     subdir_link = tmp_path / "subdir-link"
     bare = tmp_path / "bare.git"
+    bare_subdir = bare / "nested"
     outside = tmp_path / "outside"
 
     _init_repo_with_commit(repo)
@@ -214,6 +215,7 @@ def test_real_git_layouts_resolve_canonical_paths_and_identities(tmp_path: Path)
     repo_link.symlink_to(repo, target_is_directory=True)
     subdir_link.symlink_to(subdir, target_is_directory=True)
     subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True, env=git_env())
+    bare_subdir.mkdir()
     outside.mkdir()
 
     expected_common = (repo / ".git").resolve()
@@ -228,6 +230,9 @@ def test_real_git_layouts_resolve_canonical_paths_and_identities(tmp_path: Path)
 
     assert resolve_git_common_dir(bare) == bare.resolve()
     assert resolve_git_worktree_root(bare) is None
+    # Git discovers a bare repository from any directory inside it, not only its root.
+    assert resolve_git_common_dir(bare_subdir) == bare.resolve()
+    assert resolve_project_identity(bare_subdir).identity == resolve_project_identity(bare).identity
 
     assert resolve_git_common_dir(outside) is None
     assert resolve_git_worktree_root(outside) is None
