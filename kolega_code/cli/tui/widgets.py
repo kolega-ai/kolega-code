@@ -321,7 +321,7 @@ class SelectableCollapsibleTitle(CollapsibleTitle):
 
 
 class SelectableCollapsible(Collapsible):
-    """Collapsible with a selectable Rich-markup title and always-visible content."""
+    """Collapsible with a selectable Rich-markup title."""
 
     class Contents(Collapsible.Contents):
         """Selectable padding/content wrapper so drags can start in the expanded tool indent."""
@@ -341,7 +341,6 @@ class SelectableCollapsible(Collapsible):
         collapsed: bool = True,
         collapsed_symbol: str = "▶",
         expanded_symbol: str = "▼",
-        persistent_children=(),
         **kwargs,
     ) -> None:
         super().__init__(
@@ -354,7 +353,6 @@ class SelectableCollapsible(Collapsible):
             expanded_symbol=expanded_symbol,
             **kwargs,
         )
-        self._persistent_children = list(persistent_children)
         self._title = SelectableCollapsibleTitle(
             label=Content.from_rich_text(Text.from_markup(title, emoji=False)),
             collapsed_symbol=collapsed_symbol,
@@ -368,7 +366,6 @@ class SelectableCollapsible(Collapsible):
 
     def compose(self) -> ComposeResult:
         yield self._title
-        yield from self._persistent_children
         with self.Contents():
             yield from self._contents_list
 
@@ -401,8 +398,9 @@ class ToolEntryWidget(Vertical):
         self._body: Optional[Static] = None
         self._preview: Optional[Static] = None
         self._command_preview: Optional[Static] = None
-        self._details: Optional[Static] = None
+        self._tool_details: Optional[Static] = None
         self._details_text: str = ""
+        self._details_rendered: str | None = None
         self._command_key: tuple[str, int, bool] | None = None
         self._title_width: int | None = None
         self._title = ""
@@ -417,16 +415,7 @@ class ToolEntryWidget(Vertical):
         return not self._collapsible.collapsed if self._collapsible is not None else self.start_expanded
 
     def compose(self) -> ComposeResult:
-        # Keep the title first, followed by the always-visible edit preview and then
-        # the expandable raw output. The preview is a persistent child of the
-        # collapsible so collapsing only hides Contents, not the preview itself.
-        self._preview = Static("", markup=False, classes="tool-preview")
-        self._preview.display = False
-        self._command_preview = Static("", markup=False, classes="tool-command-preview")
-        self._command_preview.display = False
-        self._details = Static("", markup=False, classes="tool-details")
-        self._details.display = False
-        contents = [self._details]
+        contents: list[Widget] = []
         if self.start_expanded:
             self.entry.materialize()
             contents.append(self._make_body(self.entry.full_content or self.entry.content))
@@ -434,7 +423,6 @@ class ToolEntryWidget(Vertical):
             *contents,
             title=self._title_factory(self.entry),
             collapsed=not self.start_expanded,
-            persistent_children=(self._command_preview, self._preview),
         )
         yield self._collapsible
 
@@ -507,38 +495,45 @@ class ToolEntryWidget(Vertical):
                 self._body.update(body_content)
                 self._body_content = body_content
 
-        if self._preview is not None:
-            width = max(0, self.content_size.width - (4 if self.has_class("agent-activity") else 2))
-            preview_key = repr((self.entry.edit_preview, self.entry.tool_display, width))
-            if preview_key == self._preview_key:
-                return
-            self._preview_key = preview_key
-            renderable = (
-                self._preview_for_width(self.entry, width)
-                if self._preview_for_width
-                else self._preview_factory(self.entry)
-                if self._preview_factory
-                else None
-            )
-            if renderable is not None:
+        width = max(0, self.content_size.width - (4 if self.has_class("agent-activity") else 2))
+        preview_key = repr((self.entry.edit_preview, self.entry.tool_display, width))
+        if preview_key == self._preview_key:
+            return
+        self._preview_key = preview_key
+        renderable = (
+            self._preview_for_width(self.entry, width)
+            if self._preview_for_width
+            else self._preview_factory(self.entry)
+            if self._preview_factory
+            else None
+        )
+        if renderable is not None:
+            if self._preview is None:
+                self._preview = Static(renderable, markup=False, classes="tool-preview")
+                contents = self._collapsible.query_one(SelectableCollapsible.Contents)
+                self._collapsible.mount(self._preview, before=contents)
+                self._preview_visible = True
+            else:
                 self._preview.update(renderable)
                 if not self._preview_visible:
                     self._preview.display = True
                     self._preview_visible = True
                     self._preview.refresh(layout=True)
-            else:
-                if self._preview_visible:
-                    self._preview.update("")
-                    self._preview.display = False
-                    self._preview_visible = False
-                    self._preview.refresh(layout=True)
+        elif self._preview is not None and self._preview_visible:
+            self._preview.update("")
+            self._preview.display = False
+            self._preview_visible = False
+            self._preview.refresh(layout=True)
 
     def _refresh_details(self) -> None:
         """Expanded literal details are separate from the untouched tool result."""
-        if self._details is None or self._command_preview is None or self._collapsible is None:
+        if self._collapsible is None:
             return
         command = entry_command(self.entry)
         paths = entry_paths(self.entry)
+        if not command and not paths and self._tool_details is None and self._command_preview is None:
+            self._details_text = ""
+            return
         separate = bool(command) and tool_title(self.entry, self._title_width)[1]
         width = max(0, self.content_size.width - (4 if self.has_class("agent-activity") else 2))
         title = Text.from_markup(self._title).plain
@@ -548,18 +543,36 @@ class ToolEntryWidget(Vertical):
             paths[0] not in title if len(paths) == 1 else any(cell_len(path) > max(0, width - 16) for path in paths)
         )
         details = command if separate else "\n".join(paths) if clipped_paths else ""
-        if details != self._details_text:
-            self._details.update(Content(details))
-            self._details_text = details
-        self._details.display = bool(details)
+        self._details_text = details
+        if details and not self._collapsible.collapsed:
+            if self._tool_details is None:
+                self._tool_details = Static(Content(details), markup=False, classes="tool-details")
+                self._details_rendered = details
+                contents = self._collapsible.query_one(SelectableCollapsible.Contents)
+                contents.mount(self._tool_details, before=self._body)
+            else:
+                if details != self._details_rendered:
+                    self._tool_details.update(Content(details))
+                    self._details_rendered = details
+                self._tool_details.display = True
+        elif self._tool_details is not None:
+            self._tool_details.display = False
         # Expansion replaces the clipped command with the complete safe command.
         visible = separate and self._collapsible.collapsed
         key = (command, width, visible)
         if key != self._command_key:
             self._command_key = key
-            self._command_preview.display = visible
             if visible:
-                self._command_preview.update(Content.from_rich_text(command_preview(command, width)))
+                preview_content = Content.from_rich_text(command_preview(command, width))
+                if self._command_preview is None:
+                    self._command_preview = Static(preview_content, markup=False, classes="tool-command-preview")
+                    before = self._preview or self._collapsible.query_one(SelectableCollapsible.Contents)
+                    self._collapsible.mount(self._command_preview, before=before)
+                else:
+                    self._command_preview.display = True
+                    self._command_preview.update(preview_content)
+            elif self._command_preview is not None:
+                self._command_preview.display = False
 
     def on_collapsible_collapsed(self, event: Collapsible.Collapsed) -> None:
         self._refresh_details()

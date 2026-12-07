@@ -42,6 +42,7 @@ from ._app_test_utils import (
     first_text_styles,
     question_payload,
     renderable_text,
+    wait_for_layout,
     wait_for_turn_idle,
 )
 
@@ -77,11 +78,14 @@ async def test_textual_app_mention_dropdown_opens_and_escape_dismisses(
         await pilot.pause()
 
         composer.insert("@alp")
-        await pilot.pause()
+        # Inserting text posts TextArea.Changed, so the dropdown opens a pump
+        # turn later; a fixed pause raced the handler under load (#1241, #1249).
+        await wait_for_layout(pilot, lambda: dropdown.is_open and dropdown.option_count > 0)
         assert dropdown.is_open
         assert dropdown.option_count > 0
 
         await pilot.press("escape")
+        await wait_for_layout(pilot, lambda: not dropdown.is_open and composer.text == "@alp")
         assert not dropdown.is_open
         assert composer.text == "@alp"
 
@@ -164,15 +168,16 @@ async def test_textual_app_mention_dropdown_down_and_tab_completes(
         dropdown = app.query_one("#completion_dropdown", CompletionDropdown)
         composer.focus()
         composer.insert("@alp")
-        await pilot.pause()
+        await wait_for_layout(pilot, lambda: dropdown.is_open)
         assert dropdown.is_open
 
         entry = dropdown.entry_at(1)
         assert isinstance(entry, IndexEntry)
         expected = entry.path
         await pilot.press("down")
-        assert dropdown.highlighted == 1
+        await wait_for_layout(pilot, lambda: dropdown.highlighted == 1)
         await pilot.press("tab")
+        await wait_for_layout(pilot, lambda: composer.text == f"@{expected} " and not dropdown.is_open)
         assert composer.text == f"@{expected} "
         assert not dropdown.is_open
 
@@ -192,11 +197,11 @@ async def test_textual_app_mention_enter_completes_instead_of_submitting(
         dropdown = app.query_one("#completion_dropdown", CompletionDropdown)
         composer.focus()
         composer.insert("@README")
-        await pilot.pause()
+        await wait_for_layout(pilot, lambda: dropdown.is_open)
         assert dropdown.is_open
 
         await pilot.press("enter")
-        await pilot.pause()
+        await wait_for_layout(pilot, lambda: composer.text == "@README.md " and not dropdown.is_open)
         assert composer.text == "@README.md "
         assert not dropdown.is_open
         # No message was submitted, only the completion was applied.

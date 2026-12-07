@@ -14,6 +14,7 @@ import time
 import webbrowser
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
@@ -43,6 +44,11 @@ TRANSIENT_RETRY_DELAY_SECONDS = 1.0
 FAILURE_EXCERPT_CHARS = 300
 
 _SSO_REGION_PATTERN = re.compile(r"[a-z]{2}(-gov)?-[a-z]+-\d")
+_PORTAL_REGION_HEADER_PATTERN = re.compile(
+    r"(?:portal\.sso|sso-portal)\.([a-z]{2}(?:-gov)?-[a-z]+-\d)\.amazonaws\.com(?:\.cn)?",
+    re.IGNORECASE,
+)
+_PORTAL_PROBE_TIMEOUT_SECONDS = 5.0
 
 
 class AwsSsoError(RuntimeError):
@@ -217,15 +223,57 @@ async def _register_client(client: httpx.AsyncClient | None, oidc_base: str) -> 
     return _ClientRegistration(client_id, client_secret, float(expires_at))
 
 
+async def detect_portal_region(start_url: str, *, http_client: httpx.AsyncClient | None = None) -> str | None:
+    """Best-effort detection of an AWS access portal's home region from its response headers."""
+    parsed = urlparse(start_url.strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not (host.endswith(".awsapps.com") or host.endswith(".awsapps.cn")):
+        return None
+    import httpx
+
+    try:
+        if http_client is None:
+            async with httpx.AsyncClient(timeout=_PORTAL_PROBE_TIMEOUT_SECONDS, follow_redirects=False) as owned:
+                response = await owned.head(start_url.strip())
+        else:
+            response = await http_client.head(start_url.strip(), follow_redirects=False)
+    except httpx.HTTPError:
+        return None
+    for header in ("link", "content-security-policy"):
+        value = response.headers.get(header)
+        if not value:
+            continue
+        match = _PORTAL_REGION_HEADER_PATTERN.search(value)
+        if match:
+            region = normalize_sso_region(match.group(1))
+            if region is not None:
+                return region
+    return None
+
+
 async def _start_device_authorization(
-    client: httpx.AsyncClient | None, oidc_base: str, registration: _ClientRegistration, start_url: str
+    client: httpx.AsyncClient | None,
+    oidc_base: str,
+    registration: _ClientRegistration,
+    start_url: str,
+    *,
+    sso_region: str,
 ) -> dict[str, Any]:
     body = {"clientId": registration.client_id, "clientSecret": registration.client_secret, "startUrl": start_url}
     status, payload, text = await _send(
         client, "POST", f"{oidc_base}/device_authorization", error_cls=SsoLoginError, json_body=body
     )
     if status != 200:
-        raise SsoLoginError(f"AWS device authorization failed ({_failure_detail(status, payload, text)}).")
+        detail = _failure_detail(status, payload, text)
+        if status == 400 and (payload or {}).get("error") == "invalid_request":
+            detected = await detect_portal_region(start_url, http_client=client)
+            if detected is not None and detected != sso_region:
+                raise SsoLoginError(
+                    f"AWS device authorization failed ({detail}). "
+                    f"This access portal is in '{detected}', not '{sso_region}' — "
+                    f"use '{detected}' as the Identity Center region."
+                )
+        raise SsoLoginError(f"AWS device authorization failed ({detail}).")
     return payload or {}
 
 
@@ -372,7 +420,7 @@ async def _device_code_login(
 ) -> AwsSsoTokens:
     oidc_base = oidc_base_url(sso_region)
     registration = await _register_client(client, oidc_base)
-    device = await _start_device_authorization(client, oidc_base, registration, start_url)
+    device = await _start_device_authorization(client, oidc_base, registration, start_url, sso_region=sso_region)
     verification_url = str(device.get("verificationUriComplete") or device.get("verificationUri") or "")
     device_code = str(device.get("deviceCode") or "")
     if not verification_url or not device_code:
@@ -544,6 +592,8 @@ class AwsSsoCredentialManager:
             return
         if time.time() >= tokens.client_secret_expires_at:
             raise SignInAgainError("The AWS sign-in client registration expired; sign in again.")
+        if not tokens.refresh_token:
+            raise SignInAgainError("The AWS sign-in session expired and has no refresh token; sign in again.")
         status, payload, text = await _create_token(
             self._http_client,
             oidc_base_url(tokens.sso_region),

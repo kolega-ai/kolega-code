@@ -1009,7 +1009,7 @@ class SessionJournal:
             offset=offset,
             mtime_ns=stat.st_mtime_ns,
             partial_tail=partial_tail,
-            events=events,
+            events=list(events),
         )
 
     def _read_event_bytes_locked(self, *, repair_tail: bool) -> bytes:
@@ -1299,8 +1299,12 @@ class SessionRecorder:
 
     def _read_pending_turn(self, epoch_id: str, turn_id: str) -> Optional[list[SessionEvent]]:
         """Fence retries before even returning a commit that a rewind removed."""
-        events = self.journal.read_events(repair_tail=True)
-        if epoch_id != self.journal.epoch_id:
+        with self.journal._lock:
+            events = self.journal.read_events(repair_tail=False)
+            if self.journal.tail_requires_recovery:
+                events = self.journal.read_events(repair_tail=True)
+            current_epoch_id = self.journal.epoch_id
+        if epoch_id != current_epoch_id:
             raise SessionJournalError("Cannot retry pending messages into a different context epoch")
         if not self.agent_stamp.depth and not any(
             turn.turn_id == turn_id for turn in collect_epoch_turns(events, epoch_id)
@@ -1697,30 +1701,37 @@ class SessionRecorder:
                 event_type=f"turn.{status}",
                 payload=payload,
             )
-            self.retry_pending_turn_terminal()
+            self._commit_pending_turn_terminal(retry=False)
 
     def retry_pending_turn_terminal(self) -> None:
         """Settle the original terminal intent without duplicating ambiguous writes."""
         with self._lock:
-            pending = self._pending_turn_terminal
-            if pending is None:
+            if self._pending_turn_terminal is None:
                 return
+            self._commit_pending_turn_terminal(retry=True)
+
+    def _commit_pending_turn_terminal(self, *, retry: bool) -> None:
+        pending = self._pending_turn_terminal
+        assert pending is not None
+        should_append = True
+        if retry:
             events = self._read_pending_turn(pending.epoch_id, pending.turn_id)
-            if events is not None and not any(
+            should_append = events is not None and not any(
                 event.event_type in TERMINAL_TURN_EVENTS and event.agent_id == self.agent_stamp.agent_id
                 for event in events
-            ):
-                self._append(
-                    pending.event_type,
-                    actor="system",
-                    payload=pending.payload,
-                    turn_id=pending.turn_id,
-                    epoch_id=pending.epoch_id,
-                )
-            self._pending_turn_terminal = None
-            if self.current_turn_id == pending.turn_id:
-                self.current_turn_id = None
-                self._turn_started_at = None
+            )
+        if should_append:
+            self._append(
+                pending.event_type,
+                actor="system",
+                payload=pending.payload,
+                turn_id=pending.turn_id,
+                epoch_id=pending.epoch_id,
+            )
+        self._pending_turn_terminal = None
+        if self.current_turn_id == pending.turn_id:
+            self.current_turn_id = None
+            self._turn_started_at = None
 
     def record_run_terminal(self, status: str, payload: dict[str, Any]) -> None:
         """Record the run's terminal state; at most one per recorder, root only."""

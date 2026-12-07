@@ -300,14 +300,38 @@ async def test_stream_usage_is_cache_inclusive() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", _featured_models())
 async def test_featured_model_answers_a_tiny_prompt(model: str) -> None:
+    """Exercise every featured model with the real agent-loop wire shape (stream + tools + cache checkpoints)."""
     region = _region()
     client = _client(region)
+    tool = _weather_tool()
+    tool.cache_checkpoint = True
+    tool.cache_ttl = "1h"
+    system = Message(
+        role="system",
+        content=[TextBlock(text="You are a terse assistant.", cache_checkpoint=True, cache_ttl="1h")],
+    )
+    messages = MessageHistory(
+        [Message(role="user", content=[TextBlock(text="Reply with exactly: OK", cache_checkpoint=True)])]
+    )
     try:
-        message = await client.generate(
-            _messages(), _system(), model=model, temperature=1.0, max_completion_tokens=MAX_TOKENS
-        )
+        async with await _open(
+            client,
+            messages=messages,
+            system=system,
+            model=model,
+            temperature=1.0,
+            max_completion_tokens=MAX_TOKENS,
+            tools=[tool],
+        ) as stream:
+            async for _chunk in stream:
+                pass
+            message = await stream.get_final_message()
     except _UNAVAILABLE as exc:
         pytest.skip(f"{model} is not invokable for this account/region: {exc}")
-    assert message.stop_reason in ("end_turn", "max_tokens")
+    assert message.stop_reason in ("end_turn", "max_tokens", "tool_use")
     assert message.usage is not None
     assert message.usage.input_tokens is not None and message.usage.input_tokens > 0
+    # Fail loudly if the catalog's bedrock_cache_points had to be saved by the runtime fallback.
+    assert not getattr(client.provider, "_cache_points_disabled", set()), (
+        f"{model} triggered the runtime cachePoint fallback; update bedrock_cache_points in bedrock_catalog.py"
+    )

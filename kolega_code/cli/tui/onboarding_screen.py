@@ -272,7 +272,12 @@ class OnboardingScreen(ModalScreen[None]):
             await self._login_chatgpt()
         elif button_id == "onboarding_bedrock_login":
             event.stop()
-            await self._login_bedrock()
+            self.run_worker(
+                self._login_bedrock(),
+                name="bedrock-onboarding-login",
+                group="auth",
+                exclusive=True,
+            )
         elif button_id == "onboarding_test_connection":
             event.stop()
             await self._test_connection()
@@ -348,17 +353,37 @@ class OnboardingScreen(ModalScreen[None]):
         button.disabled = True
         status.update(messages.BEDROCK_LOGIN_STARTING)
 
+        shown: dict[str, str] = {}
+
+        def _show_code() -> None:
+            parts: list[str] = []
+            if shown.get("url"):
+                parts.append(messages.BEDROCK_LOGIN_URL.format(url=shown["url"]))
+            if shown.get("code"):
+                parts.append(messages.BEDROCK_LOGIN_CODE.format(code=shown["code"]))
+            if parts:
+                status.update("\n".join(parts))
+
         def on_url(url: str) -> None:
-            status.update(messages.BEDROCK_LOGIN_URL.format(url=url))
+            shown["url"] = url
+            _show_code()
 
         def on_user_code(code: str) -> None:
-            status.update(messages.BEDROCK_LOGIN_CODE.format(code=code))
+            shown["code"] = code
+            _show_code()
+
+        from kolega_code.cli.tui.settings_screen import choose_aws_role_in_modal
 
         try:
-            tokens = await run_sso_login_flow(start_url, sso_region, on_url=on_url, on_user_code=on_user_code)
+            tokens = await run_sso_login_flow(
+                start_url,
+                sso_region,
+                on_url=on_url,
+                on_user_code=on_user_code,
+                select_account_role=lambda pairs: choose_aws_role_in_modal(self.app, pairs),
+            )
         except Exception as exc:
-            hint = " Use /login bedrock to pick one." if "Several AWS account roles" in str(exc) else ""
-            status.update(messages.BEDROCK_LOGIN_FAILED.format(error=f"{exc}{hint}"))
+            status.update(messages.BEDROCK_LOGIN_FAILED.format(error=exc))
             button.disabled = False
             return
         self.draft.set_oauth_token(bedrock.PROVIDER, tokens.model_dump(mode="json"))

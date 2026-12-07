@@ -2857,8 +2857,13 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
         shown: dict[str, str] = {}
 
         def _show_code() -> None:
-            if "url" in shown and "code" in shown:
-                status.update(messages.BEDROCK_LOGIN_URL.format(url=shown["url"], code=shown["code"]))
+            parts: list[str] = []
+            if shown.get("url"):
+                parts.append(messages.BEDROCK_LOGIN_URL.format(url=shown["url"]))
+            if shown.get("code"):
+                parts.append(messages.BEDROCK_LOGIN_CODE.format(code=shown["code"]))
+            if parts:
+                status.update("\n".join(parts))
 
         def on_url(url: str) -> None:
             shown["url"] = url
@@ -2868,11 +2873,18 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
             shown["code"] = code
             _show_code()
 
+        from kolega_code.cli.tui.settings_screen import choose_aws_role_in_modal
+
         try:
-            tokens = await run_sso_login_flow(start_url, region, on_url=on_url, on_user_code=on_user_code)
+            tokens = await run_sso_login_flow(
+                start_url,
+                region,
+                on_url=on_url,
+                on_user_code=on_user_code,
+                select_account_role=lambda pairs: choose_aws_role_in_modal(self, pairs),
+            )
         except Exception as exc:
-            hint = " Use /login bedrock to pick one." if "Several AWS account roles" in str(exc) else ""
-            status.update(messages.BEDROCK_LOGIN_FAILED.format(error=f"{exc}{hint}"))
+            status.update(messages.BEDROCK_LOGIN_FAILED.format(error=exc))
             button.disabled = False
             return
         screen.pending_oauth_tokens[bedrock.PROVIDER] = tokens.model_dump(mode="json")

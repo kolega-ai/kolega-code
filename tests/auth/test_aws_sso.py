@@ -1024,3 +1024,84 @@ async def test_concurrent_credentials_calls_exchange_once() -> None:
         results = await asyncio.gather(*(manager.credentials() for _ in range(5)))
     assert all(cred is results[0] for cred in results)
     assert len(fake.requests_to("/federation/credentials")) == 1
+
+
+@pytest.mark.asyncio
+async def test_detect_portal_region_reads_link_and_csp_headers() -> None:
+    def link_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302,
+            headers={"Link": "<https://portal.sso.eu-west-2.amazonaws.com/>; rel=preconnect; crossorigin"},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(link_handler)) as client:
+        assert await aws_sso.detect_portal_region(START_URL, http_client=client) == "eu-west-2"
+
+    def csp_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Security-Policy": (
+                    "frame-ancestors 'none'; report-uri https://log.sso-portal.ap-southeast-1.amazonaws.com/log"
+                )
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(csp_handler)) as client:
+        assert await aws_sso.detect_portal_region(START_URL, http_client=client) == "ap-southeast-1"
+
+
+@pytest.mark.asyncio
+async def test_detect_portal_region_skips_non_awsapps_hosts_and_swallows_network_errors() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        raise httpx.ConnectError("offline", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await aws_sso.detect_portal_region("https://internal.example.com/start", http_client=client) is None
+        assert seen == []
+        assert await aws_sso.detect_portal_region("http://example.awsapps.com/start", http_client=client) is None
+        assert seen == []
+        assert await aws_sso.detect_portal_region(START_URL, http_client=client) is None
+        assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_login_device_authorization_invalid_request_reports_portal_region_mismatch() -> None:
+    fake = FakeAws()
+    fake.device_status = 400
+    fake.device_body = {"error": "invalid_request", "error_description": "Invalid request"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "HEAD" and request.url.host == "example.awsapps.com":
+            fake.requests.append(request)
+            return httpx.Response(
+                302,
+                headers={"Link": "<https://portal.sso.eu-west-2.amazonaws.com/>; rel=preconnect; crossorigin"},
+            )
+        return fake.handler(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(SsoLoginError, match="in 'eu-west-2', not 'us-east-1'") as excinfo:
+            await aws_sso.run_sso_login_flow(
+                START_URL,
+                SSO_REGION,
+                on_url=noop,
+                on_user_code=noop,
+                http_client=client,
+                sleep=FakeSleep(),
+                open_browser=None,
+            )
+    assert "HTTP 400 invalid_request: Invalid request" in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_missing_refresh_token_requires_sign_in_again_without_a_request() -> None:
+    fake = FakeAws()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)) as client:
+        manager = AwsSsoCredentialManager(make_tokens(access_expires_at=0.0, refresh_token=""), http_client=client)
+        with pytest.raises(SignInAgainError, match="no refresh token"):
+            await manager.access_token()
+    assert fake.requests == []
