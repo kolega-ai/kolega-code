@@ -6,27 +6,28 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
-### Security
-
-- Updated `lxml-html-clean` to 0.4.7 to address HTML Cleaner XSS advisories
-  (CVE-2026-141555 / GHSA-vfhw-gfwp-vxfj and CVE-2026-141556 /
-  GHSA-5gvf-7wqf-r4cv).
+## 0.61.0 - 2026-12-07
 
 ### Added
 
 - **Amazon Bedrock provider (`bedrock`).** Claude, OpenAI GPT, Amazon Nova and
-  the open-weight families on Bedrock through its Converse API, with tool
-  calling, streaming, prompt caching and thinking replay, and no AWS SDK
-  dependency. The catalog is generated from AWS's published API compatibility
-  table (84 models, 18 featured; serverless models only, never Bedrock
-  Marketplace); each model's limits come from its own model card and nothing is
-  borrowed from a sibling. A region is required (`AWS_REGION`). Credentials
-  resolve per request in this order: a Bedrock API key
+  Ergo 1.0 and the open-weight families on Bedrock through its Converse API,
+  with tool calling, streaming, prompt caching and thinking replay, and no AWS
+  SDK dependency. The catalog is generated from AWS's published API
+  compatibility table (84 models, 19 featured; serverless models only, never
+  Bedrock Marketplace); each model's limits come from its own model card and
+  nothing is borrowed from a sibling. A region is required (`AWS_REGION`).
+  Credentials resolve per request in this order: a Bedrock API key
   (`AWS_BEARER_TOKEN_BEDROCK`), `/login bedrock` (IAM Identity Center
   device-code sign-in, exchanged for short-lived SigV4-signed role credentials),
   AWS access keys from the environment, or a static `~/.aws/credentials`
   profile. Settings → Providers gains an AWS region field and a "Sign in with
   AWS" button; the Cloudflare account-ID field and these share one editor.
+  Sign-in shows the verification URL and code together, offers a dialog to pick
+  the account and role when IAM Identity Center grants more than one, and names
+  the region to use when the access portal is in a different one. Cache
+  breakpoints are sent only on the fields each model accepts, and a request
+  rejected for one is retried once without them.
   `kolega-code models refresh --provider bedrock` is keyless. Pricing shows as
   unverified: Bedrock rates are regional and billed through AWS Marketplace.
 
@@ -47,6 +48,10 @@ This project uses GitHub Releases for detailed generated release notes. This fil
   `medium` and `high` (default `high`) instead of failing every request that
   sent the old default. `mistral-large-latest`, which Mistral now resolves to
   Large 4, picks up the same ladder along with Large 4's 1M window and pricing.
+- **Less layout work in long sessions.** The status dashboard updates only the
+  cards whose content changed instead of forcing a full-screen layout pass over
+  the transcript on every refresh, and a collapsed tool or thinking row mounts
+  4 widgets instead of 7.
 
 ### Fixed
 
@@ -60,6 +65,15 @@ This project uses GitHub Releases for detailed generated release notes. This fil
   this request" until the app was restarted: the retry budget and attempt count
   from the failed turn were never cleared. Each turn now starts with a fresh retry
   budget.
+- **`~` in file tool paths.** `read`, `write`, `edit` and the other built-in
+  file tools expand a leading `~` or `~/` to the home directory, so
+  `~/.config/app/settings.json` no longer fails with "File not found". The
+  expansion applies only on a local filesystem, so a sandbox never sees the
+  host's home directory; `~user` and `~notes.txt` are left as written.
+- **Stall reports keep the main thread.** The stack dump written when the
+  interface stalls now leads with the main thread and is never truncated there.
+  Once the thread pool was busy, the main thread's stack was dropped, which hid
+  the cause of the stall.
 - Bedrock API keys (`ABSK…`) are redacted from exports, logs and tool output.
 - No test can open a real browser anymore: the suite refuses `webbrowser.open`
   and fails the offending test. Two AWS sign-in tests had been opening the
@@ -67,6 +81,15 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 - Live Tinker and ChatGPT tests skip with a clear reason, instead of failing,
   when the optional `[tinker]` extra is not installed or the stored ChatGPT
   sign-in can no longer refresh.
+
+### Security
+
+- Updated `filelock` to 4.3.0 to address ReadWriteLock and SoftFileLock
+  advisories (CVE-2026-144349 / GHSA-jcf5-mpj4-xfg8, CVE-2026-144350 /
+  GHSA-gvhc-qmqx-22pq and CVE-2026-144351 / GHSA-69rv-9gxw-r2jh).
+- Updated `lxml-html-clean` to 0.4.7 to address HTML Cleaner XSS advisories
+  (CVE-2026-141555 / GHSA-vfhw-gfwp-vxfj and CVE-2026-141556 /
+  GHSA-5gvf-7wqf-r4cv).
 
 ## 0.60.0 - 2026-12-02
 
