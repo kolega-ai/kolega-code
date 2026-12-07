@@ -58,7 +58,7 @@ dependencies = [
     "fastapi==0.139.2",
     "firecrawl-py==4.28.2",
     # Project memory needs a persistent Unix lock file; unlink-on-release can split cooperating waiters.
-    "filelock==4.2.4",
+    "filelock==4.3.0",
     "google-genai==2.12.1",
     "httpx==0.28.1",
     # Protocol-v1 URLs follow WHATWG-compatible non-transitional UTS-46 host normalization.
