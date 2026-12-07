@@ -84,14 +84,29 @@ class _Execution:
         self.run_id = run_id
         self.done = asyncio.Event()
         self.result = EvalCellResult()
+        self._stdout_parts: List[str] = []
+        self._stderr_parts: List[str] = []
+
+    def append_stdout(self, text: str) -> None:
+        if text:
+            self._stdout_parts.append(text)
+
+    def append_stderr(self, text: str) -> None:
+        if text:
+            self._stderr_parts.append(text)
+
+    def finish_output(self) -> None:
+        """Join streamed frames once; ``result.stdout += data`` was quadratic per frame."""
+        self.result.stdout = "".join(self._stdout_parts)
+        self.result.stderr = "".join(self._stderr_parts)
 
     def handle_frame(self, frame: Dict[str, Any]) -> None:
         frame_type = frame.get("type")
         result = self.result
         if frame_type == FRAME_STDOUT:
-            result.stdout += str(frame.get("data") or "")
+            self.append_stdout(str(frame.get("data") or ""))
         elif frame_type == FRAME_STDERR:
-            result.stderr += str(frame.get("data") or "")
+            self.append_stderr(str(frame.get("data") or ""))
         elif frame_type == FRAME_DISPLAY:
             bundle = frame.get("bundle")
             if isinstance(bundle, dict):
@@ -228,7 +243,7 @@ class BaseKernel:
                     # raw on fd 1; surface them as stdout rather than crashing.
                     current = self._current
                     if current is not None:
-                        current.result.stdout += line.decode("utf-8", "replace")
+                        current.append_stdout(line.decode("utf-8", "replace"))
                     continue
                 self._route_frame(frame)
         except (ConnectionError, asyncio.IncompleteReadError, ValueError):
@@ -240,7 +255,7 @@ class BaseKernel:
                 current.result.status = "error"
                 current.result.notes.append("kernel exited unexpectedly; its state was lost")
                 if self._stderr_tail:
-                    current.result.stderr += "".join(self._stderr_tail[-20:])
+                    current.append_stderr("".join(self._stderr_tail[-20:]))
                 current.done.set()
 
     async def _stderr_loop(self) -> None:
@@ -351,6 +366,7 @@ class BaseKernel:
             return "cell did not interrupt; the kernel was killed and its state was lost"
 
     def _finish(self, execution: _Execution) -> EvalCellResult:
+        execution.finish_output()
         return execution.result
 
 
