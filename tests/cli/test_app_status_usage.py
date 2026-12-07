@@ -11,7 +11,7 @@ from kolega_code.llm.accounting import UsageObservation, reported_cost
 from kolega_code.llm.ledger import LlmCallOrigin, UsageLedger, llm_call_origin
 from kolega_code.llm.usage import normalize_usage
 
-from ._app_test_utils import build_test_config, install_fake_agents
+from ._app_test_utils import build_test_config, install_fake_agents, wait_for_layout
 
 
 def _build_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -289,3 +289,52 @@ def test_live_request_without_tokens_still_has_full_usage(
     assert "Requests: 1" in card
     if outcome == "failed":
         assert "1 failed" in card
+
+
+@pytest.mark.asyncio
+async def test_status_dashboard_refresh_skips_unchanged_cards_and_updates_only_changed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _build_app(tmp_path, monkeypatch)
+    async with app.run_test() as pilot:
+        await wait_for_layout(pilot, app._startup_complete.is_set)
+        app._refresh_status_dashboard()
+        await pilot.pause()
+
+        cards = {
+            "session": app._status_session,
+            "dashboard": app._status_dashboard,
+            "usage": app._status_usage,
+        }
+        calls: dict[str, int] = {name: 0 for name in cards}
+
+        for name, widget in cards.items():
+            original_update = widget.update
+
+            def _wrap(content="", *, layout=True, _name=name, _orig=original_update):
+                calls[_name] += 1
+                return _orig(content, layout=layout)
+
+            monkeypatch.setattr(widget, "update", _wrap)
+
+        app.screen._layout_widgets.clear()
+        app._refresh_status_dashboard()
+        assert calls == {"session": 0, "dashboard": 0, "usage": 0}
+        assert not any(widget in app.screen._layout_widgets for widget in cards.values())
+
+        # Updating usage touches only the usage card and clears its empty-state class.
+        usage_section = app.query_one("#status_usage_section")
+        assert usage_section.has_class("empty-state")
+        _settle(app._usage_ledger, inp=500, out=100)
+        app._refresh_status_dashboard()
+        assert calls == {"session": 0, "dashboard": 0, "usage": 1}
+        assert not usage_section.has_class("empty-state")
+
+        # Updating session title touches only the session card.
+        app.session.title = "Renamed Session"
+        app._refresh_status_dashboard()
+        assert calls == {"session": 1, "dashboard": 0, "usage": 1}
+
+        # Updating activity touches only the status dashboard card.
+        app._set_status_activity("Running tests")
+        assert calls == {"session": 1, "dashboard": 1, "usage": 1}

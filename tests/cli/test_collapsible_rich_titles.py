@@ -87,8 +87,15 @@ async def test_tool_title_refresh_and_resize_keep_literal_subject(subject: str) 
         await _wait_for_layout(pilot, lambda: "done" in str(title.label))
 
         await pilot.resize_terminal(25, 30)
+        await _wait_for_layout(
+            pilot,
+            lambda: (
+                widget.size.width == 25
+                and title.size.height == 1
+                and any(item.display for item in widget.query(".tool-details"))
+            ),
+        )
         details = widget.query_one(".tool-details", Static)
-        await _wait_for_layout(pilot, lambda: widget.size.width == 25 and title.size.height == 1 and details.display)
         assert "done" in title.render_line(0).text
         rendered_details = details.render()
         assert isinstance(rendered_details, Content)
