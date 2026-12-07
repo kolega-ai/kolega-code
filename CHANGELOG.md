@@ -6,8 +6,87 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+## 0.61.0 - 2026-12-07
+
+### Added
+
+- **Amazon Bedrock provider (`bedrock`).** Claude, OpenAI GPT, Amazon Nova and
+  Ergo 1.0 and the open-weight families on Bedrock through its Converse API,
+  with tool calling, streaming, prompt caching and thinking replay, and no AWS
+  SDK dependency. The catalog is generated from AWS's published API
+  compatibility table (84 models, 19 featured; serverless models only, never
+  Bedrock Marketplace); each model's limits come from its own model card and
+  nothing is borrowed from a sibling. A region is required (`AWS_REGION`).
+  Credentials resolve per request in this order: a Bedrock API key
+  (`AWS_BEARER_TOKEN_BEDROCK`), `/login bedrock` (IAM Identity Center
+  device-code sign-in, exchanged for short-lived SigV4-signed role credentials),
+  AWS access keys from the environment, or a static `~/.aws/credentials`
+  profile. Settings → Providers gains an AWS region field and a "Sign in with
+  AWS" button; the Cloudflare account-ID field and these share one editor.
+  Sign-in shows the verification URL and code together, offers a dialog to pick
+  the account and role when IAM Identity Center grants more than one, and names
+  the region to use when the access portal is in a different one. Cache
+  breakpoints are sent only on the fields each model accepts, and a request
+  rejected for one is retried once without them.
+  `kolega-code models refresh --provider bedrock` is keyless. Pricing shows as
+  unverified: Bedrock rates are regional and billed through AWS Marketplace.
+
+### Changed
+
+- **MiniMax catalog.** The M2 generation (`MiniMax-M2.7`, `M2.5`, `M2.1`, `M2`
+  and their `-highspeed` variants) has been retired by MiniMax — every id now
+  answers 404 even though `/v1/models` still lists it — so it is no longer
+  catalogued. `MiniMax-M3.1-Flash` (the default) and `MiniMax-M3` remain.
+- **Cloudflare Workers AI catalog.** Cloudflare retired GLM-5.3 Flash,
+  GLM-5.2, Kimi K2.7 Code and K2.6, DeepSeek V4 Pro and Nemotron 3 120B A12B
+  on 2026-11-20 (every id now answers HTTP 410), so they are no longer
+  catalogued. `@cf/thinkingmachines/inkling-2-small` (1M context, vision, tool
+  calling, effort `none` through `max`) is added as the first curated Inkling
+  model.
+- **Mistral Large 4 always reasons.** Mistral removed its `none` reasoning
+  level, so `mistral-large-4` and `mistral-large-4-0` now offer `low`,
+  `medium` and `high` (default `high`) instead of failing every request that
+  sent the old default. `mistral-large-latest`, which Mistral now resolves to
+  Large 4, picks up the same ladder along with Large 4's 1M window and pricing.
+- **Less layout work in long sessions.** The status dashboard updates only the
+  cards whose content changed instead of forcing a full-screen layout pass over
+  the transcript on every refresh, and a collapsed tool or thinking row mounts
+  4 widgets instead of 7.
+
+### Fixed
+
+- Turn completion no longer re-reads and re-parses the entire session journal on
+  every turn end. `SessionRecorder.finish_turn` now appends directly on the
+  first attempt, and genuine retries read incrementally from the parsed-prefix
+  cache unless a torn tail requires full repair.
+- A session no longer gets stuck after a network outage. When a connection failure
+  had used up its retries, or a turn was cancelled during the retry backoff, every
+  later prompt in that session failed instantly with "timed out while processing
+  this request" until the app was restarted: the retry budget and attempt count
+  from the failed turn were never cleared. Each turn now starts with a fresh retry
+  budget.
+- **`~` in file tool paths.** `read`, `write`, `edit` and the other built-in
+  file tools expand a leading `~` or `~/` to the home directory, so
+  `~/.config/app/settings.json` no longer fails with "File not found". The
+  expansion applies only on a local filesystem, so a sandbox never sees the
+  host's home directory; `~user` and `~notes.txt` are left as written.
+- **Stall reports keep the main thread.** The stack dump written when the
+  interface stalls now leads with the main thread and is never truncated there.
+  Once the thread pool was busy, the main thread's stack was dropped, which hid
+  the cause of the stall.
+- Bedrock API keys (`ABSK…`) are redacted from exports, logs and tool output.
+- No test can open a real browser anymore: the suite refuses `webbrowser.open`
+  and fails the offending test. Two AWS sign-in tests had been opening the
+  verification URL on the machine running the tests.
+- Live Tinker and ChatGPT tests skip with a clear reason, instead of failing,
+  when the optional `[tinker]` extra is not installed or the stored ChatGPT
+  sign-in can no longer refresh.
+
 ### Security
 
+- Updated `filelock` to 4.3.0 to address ReadWriteLock and SoftFileLock
+  advisories (CVE-2026-144349 / GHSA-jcf5-mpj4-xfg8, CVE-2026-144350 /
+  GHSA-gvhc-qmqx-22pq and CVE-2026-144351 / GHSA-69rv-9gxw-r2jh).
 - Updated `lxml-html-clean` to 0.4.7 to address HTML Cleaner XSS advisories
   (CVE-2026-141555 / GHSA-vfhw-gfwp-vxfj and CVE-2026-141556 /
   GHSA-5gvf-7wqf-r4cv).

@@ -42,7 +42,7 @@ REASON_NOT_REPORTED = "provider_did_not_report_usage"
 REASON_MALFORMED = "provider_reported_malformed_usage"
 
 ANTHROPIC_USAGE_PROVIDERS = frozenset(
-    {"anthropic", "moonshot", "minimax", "zai", "kimi_coding", "thinking_machines", "tinker"}
+    {"anthropic", "moonshot", "minimax", "zai", "kimi_coding", "thinking_machines", "tinker", "bedrock"}
 )
 OPENAI_USAGE_PROVIDERS = frozenset(
     {
@@ -537,6 +537,24 @@ def anthropic_usage_metadata(usage: Any) -> dict[str, Any]:
         if value is not None:
             dump = getattr(value, "model_dump", None)
             metadata[key] = dump(exclude_none=True) if callable(dump) else value
+    return metadata
+
+
+def bedrock_usage_metadata(usage: Any) -> dict[str, Any]:
+    """Converse usage: ``inputTokens`` excludes cache reads and writes, like Anthropic's ``input_tokens``."""
+    metadata = {
+        key: read_wire(usage, wire_key)
+        for key, wire_key in (
+            ("input_tokens", "inputTokens"),
+            ("output_tokens", "outputTokens"),
+            ("cache_read_input_tokens", "cacheReadInputTokens"),
+            ("cache_write_input_tokens", "cacheWriteInputTokens"),
+        )
+        if read_wire(usage, wire_key) is not None
+    }
+    details = read_wire(usage, "cacheDetails")
+    if details is not None:
+        metadata["cacheDetails"] = details
     return metadata
 
 

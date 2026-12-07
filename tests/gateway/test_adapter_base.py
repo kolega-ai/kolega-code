@@ -66,9 +66,7 @@ def test_reply_context_defaults() -> None:
 def test_capability_defaults_are_conservative() -> None:
     capabilities = AdapterCapabilities()
     assert capabilities.supports_edits is False
-    assert capabilities.supports_inline_buttons is False
     assert capabilities.text_chunk_limit == 4096
-    assert capabilities.streaming_mode == "final_only"
 
 
 def test_inbound_admission_denies_without_policy() -> None:

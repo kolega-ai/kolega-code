@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from concurrent.futures import CancelledError as ExportCancelledError
 from contextvars import copy_context
 from functools import partial
@@ -23,8 +24,10 @@ from kolega_code.agent.prompt_dump import (
 from kolega_code.agent.prompts import build_init_agents_prompt
 from kolega_code.agent.handoff import HandoffCancelledError, generate_handoff_document
 from kolega_code.auth import constants as chatgpt_constants
+from kolega_code.auth.aws_sso import SsoAccountRole, SsoLoginError, run_sso_login_flow
 from kolega_code.auth.chatgpt_oauth import run_login_flow
-from kolega_code.config import AGENT_ROLE_BY_NAME
+from kolega_code.config import AGENT_ROLE_BY_NAME, ModelProvider
+from kolega_code.llm import bedrock
 from kolega_code.llm.models import Message, TextBlock
 from kolega_code.memory import MemoryUnavailableError
 from kolega_code.permissions import normalize_permission_mode
@@ -43,6 +46,7 @@ from ..loop import (
 from ..provider_registry import (
     AGENT_ROLE_LABELS,
     UI_DEFAULT_PROVIDER,
+    default_model_for_provider,
     default_ui_thinking_effort,
     get_ui_model,
     provider_has_featured_models,
@@ -1137,20 +1141,103 @@ class CommandHandlersMixin(tui_app_base.KolegaAppBase):
 
     # Providers the user can sign in to with /login <provider>. Add new targets
     # here as more OAuth integrations land.
-    LOGIN_TARGETS: tuple[str, ...] = ("chatgpt",)
+    LOGIN_TARGETS: tuple[str, ...] = ("chatgpt", "bedrock")
 
     async def _command_login(self, args: str) -> None:
         """Sign in to a provider: ``/login <provider>`` (e.g. ``/login chatgpt``)."""
-        target = args.strip().lower()
+        words = args.strip().lower().split()
+        target = words[0] if words else ""
         targets = ", ".join(self.LOGIN_TARGETS)
         if target == "chatgpt":
             await self._login_chatgpt()
+        elif target == "bedrock":
+            await self._login_bedrock(words[1:])
         elif target in ("", "help"):
             self._add_conversation_entry(
                 tui_state.ConversationEntry(kind="system", content=messages.LOGIN_USAGE.format(targets=targets))
             )
         else:
             self._notify_user(messages.LOGIN_UNKNOWN_TARGET.format(target=target, targets=targets), severity="warning")
+
+    async def _login_bedrock(self, args: list[str]) -> None:
+        """Start the "Sign in with AWS" device-code flow in a background worker."""
+        if self._turn_active or self.agent_worker is not None or self._agent_execution_draining():
+            self._show_composer_hint(messages.BLOCK_STOP_BEFORE_MODEL_SWITCH)
+            self._notify_user(messages.BLOCK_STOP_BEFORE_MODEL_SWITCH, severity="warning")
+            return
+        inline = [word for word in args if word]
+        start_url = inline[0] if inline else self.settings.bedrock_sso_start_url
+        sso_region = inline[1] if len(inline) > 1 else self.settings.bedrock_sso_region
+        if not start_url or bedrock.normalize_sso_region(sso_region) is None:
+            self._notify_user(
+                messages.BEDROCK_LOGIN_USAGE.format(targets=", ".join(self.LOGIN_TARGETS)), severity="warning"
+            )
+            return
+        self._add_conversation_entry(
+            tui_state.ConversationEntry(kind="system", content=messages.BEDROCK_LOGIN_STARTING)
+        )
+        self.run_worker(
+            self._do_bedrock_login(start_url, sso_region or ""), name="bedrock-login", group="auth", exclusive=True
+        )
+
+    def _on_bedrock_login_url(self, url: str) -> None:
+        self._add_conversation_entry(
+            tui_state.ConversationEntry(kind="system", content=messages.BEDROCK_LOGIN_URL.format(url=url))
+        )
+
+    def _on_bedrock_login_code(self, code: str) -> None:
+        self._add_conversation_entry(
+            tui_state.ConversationEntry(kind="system", content=messages.BEDROCK_LOGIN_CODE.format(code=code))
+        )
+
+    async def _select_sso_account_role(self, pairs: list[SsoAccountRole]) -> SsoAccountRole:
+        options = [f"{pair.account_name or pair.account_id} ({pair.account_id}) — {pair.role_name}" for pair in pairs]
+        answer = await self._ask_user_choice(
+            "Sign in with AWS: which account and role should Kolega Code use?", options
+        )
+        if answer not in options:
+            raise SsoLoginError("No AWS account or role was chosen.")
+        return pairs[options.index(answer)]
+
+    async def _do_bedrock_login(self, start_url: str, sso_region: str) -> None:
+        try:
+            tokens = await run_sso_login_flow(
+                start_url,
+                sso_region,
+                on_url=self._on_bedrock_login_url,
+                on_user_code=self._on_bedrock_login_code,
+                select_account_role=self._select_sso_account_role,
+            )
+        except Exception as exc:  # SsoLoginError / AwsSsoError / unexpected
+            text = messages.BEDROCK_LOGIN_FAILED.format(error=exc)
+            self._notify_user(text, severity="error")
+            self._add_conversation_entry(tui_state.ConversationEntry(kind="system", content=text, tone="error"))
+            return
+
+        if self._turn_active or self.agent_worker is not None or self._agent_execution_draining():
+            self._show_composer_hint(messages.BLOCK_STOP_BEFORE_MODEL_SWITCH)
+            self._notify_user(messages.BLOCK_STOP_BEFORE_MODEL_SWITCH, severity="warning")
+            return
+        self.settings.set_oauth_token(bedrock.PROVIDER, tokens.model_dump(mode="json"))
+        self.settings.bedrock_sso_start_url = tokens.start_url
+        self.settings.bedrock_sso_region = tokens.sso_region
+        self.settings_store.save(self.settings)
+        self._add_conversation_entry(
+            tui_state.ConversationEntry(
+                kind="system",
+                content=messages.BEDROCK_LOGIN_SUCCESS.format(
+                    account=tokens.account_name or tokens.account_id, role=tokens.role_name
+                ),
+            )
+        )
+        raw_region, _ = bedrock.region_source(os.environ, self.settings)
+        if bedrock.normalize_region(raw_region) is None:
+            self._notify_user(messages.BEDROCK_LOGIN_SWITCHED)
+            return
+        try:
+            await self._switch_model(ModelProvider.BEDROCK.value, default_model_for_provider(ModelProvider.BEDROCK))
+        except Exception as exc:
+            self._notify_user(messages.BEDROCK_LOGIN_SWITCH_FAILED.format(error=exc), severity="warning")
 
     async def _login_chatgpt(self) -> None:
         """Start the browser "Sign in with ChatGPT" flow in a background worker.
@@ -1210,6 +1297,8 @@ class CommandHandlersMixin(tui_app_base.KolegaAppBase):
         targets = ", ".join(self.LOGIN_TARGETS)
         if target == "chatgpt":
             self._logout_chatgpt()
+        elif target == "bedrock":
+            self._logout_bedrock()
         elif target in ("", "help"):
             self._add_conversation_entry(
                 tui_state.ConversationEntry(kind="system", content=messages.LOGOUT_USAGE.format(targets=targets))
@@ -1228,6 +1317,18 @@ class CommandHandlersMixin(tui_app_base.KolegaAppBase):
         self.settings.clear_oauth_token(chatgpt_constants.PROVIDER_KEY)
         self.settings_store.save(self.settings)
         self._notify_user(messages.CHATGPT_LOGOUT_DONE)
+
+    def _logout_bedrock(self) -> None:
+        if self._agent_execution_draining():
+            self._show_composer_hint(messages.BLOCK_STOP_BEFORE_MODEL_SWITCH)
+            self._notify_user(messages.BLOCK_STOP_BEFORE_MODEL_SWITCH, severity="warning")
+            return
+        if not self.settings.has_oauth_token(bedrock.PROVIDER):
+            self._notify_user(messages.BEDROCK_LOGOUT_NONE, severity="warning")
+            return
+        self.settings.clear_oauth_token(bedrock.PROVIDER)
+        self.settings_store.save(self.settings)
+        self._notify_user(messages.BEDROCK_LOGOUT_DONE)
 
     async def _command_effort(self, args: str) -> None:
         provider, model = self._startup_model()

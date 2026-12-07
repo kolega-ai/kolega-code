@@ -25,6 +25,7 @@ _SOURCES = {
     "kimi_coding": ("https://www.kimi.com/code/docs/kimi-code/membership.html", "subscription"),
     "ollama_cloud": ("https://ollama.com/pricing", "included_credits_or_pay_as_you_go"),
     "cloudflare_workers_ai": ("https://developers.cloudflare.com/workers-ai/platform/pricing/", "workers_ai"),
+    "bedrock": ("https://aws.amazon.com/bedrock/pricing/", "cloud_managed_model_api"),
     "openrouter": ("https://openrouter.ai/api/v1/models", "gateway"),
     "vercel_ai_gateway": ("https://ai-gateway.vercel.sh/v1/models", "gateway"),
     "thinking_machines": ("https://tinker-docs.thinkingmachines.ai/tinker/serverless.json", "tinker_serverless"),

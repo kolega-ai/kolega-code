@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from kolega_code.config import AgentRole, ModelProvider
+from kolega_code.llm.specs import bedrock_catalog
 from kolega_code.llm.specs import (
     MODEL_SPECS,
     CUSTOM_PROVIDER_PREFIX,
@@ -52,6 +53,7 @@ PROVIDER_LABELS: dict[ModelProvider, str] = {
     ModelProvider.TINKER: "Tinker",
     ModelProvider.PERPLEXITY_AGENT: "Perplexity Agent API",
     ModelProvider.REFUSELESS: "Refuseless",
+    ModelProvider.BEDROCK: "Amazon Bedrock",
 }
 
 # Friendly display names for models. Anything not listed falls back to its raw
@@ -74,13 +76,6 @@ MODEL_LABELS: dict[str, str] = {
     # MiniMax (first-party platform, Anthropic-compatible endpoint)
     "MiniMax-M3.1-Flash": "MiniMax M3.1 Flash",
     "MiniMax-M3": "MiniMax M3",
-    "MiniMax-M2.7": "MiniMax M2.7",
-    "MiniMax-M2.7-highspeed": "MiniMax M2.7 (High-Speed)",
-    "MiniMax-M2.5": "MiniMax M2.5",
-    "MiniMax-M2.5-highspeed": "MiniMax M2.5 (High-Speed)",
-    "MiniMax-M2.1": "MiniMax M2.1",
-    "MiniMax-M2.1-highspeed": "MiniMax M2.1 (High-Speed)",
-    "MiniMax-M2": "MiniMax M2",
     # Kimi Coding Plan
     "k3": "Kimi K3 (256K)",
     "k3-256k": "Kimi K3-256K",
@@ -150,7 +145,7 @@ MODEL_LABELS: dict[str, str] = {
     "mistral-large-4": "Mistral Large 4",
     "mistral-large-4-0": "Mistral Large 4 (alias)",
     "mistral-large-2512": "Mistral Large 3",
-    "mistral-large-latest": "Mistral Large 3 (latest alias)",
+    "mistral-large-latest": "Mistral Large 4 (latest alias)",
     "ministral-3b-2512": "Ministral 3 3B",
     "ministral-3b-latest": "Ministral 3 3B (latest alias)",
     "ministral-8b-2512": "Ministral 3 8B",
@@ -214,18 +209,13 @@ MODEL_LABELS: dict[str, str] = {
     "qwen3.5:397b": "Qwen3.5 397B",
     # Cloudflare Workers AI
     "@cf/zai-org/glm-5.3": "GLM-5.3",
-    "@cf/zai-org/glm-5.3-flash": "GLM-5.3 Flash",
-    "@cf/moonshotai/kimi-k2.7-code": "Kimi K2.7 Code",
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash",
-    "@cf/deepseek-ai/deepseek-v4-pro-0813": "DeepSeek V4 Pro",
-    "@cf/zai-org/glm-5.2": "GLM-5.2",
-    "@cf/moonshotai/kimi-k2.6": "Kimi K2.6",
     "@cf/qwen/qwen3.8-27b": "Qwen 3.8 27B",
     "@cf/google/gemma-4-26b-a4b-it": "Gemma 4 26B A4B",
-    "@cf/nvidia/nemotron-3-120b-a12b": "Nemotron 3 120B A12B",
     "@cf/openai/gpt-oss-120b": "GPT-OSS 120B",
     "@cf/openai/gpt-oss-20b": "GPT-OSS 20B",
     "@cf/zai-org/glm-4.7-flash": "GLM-4.7 Flash",
+    "@cf/thinkingmachines/inkling-2-small": "Inkling 2 Small",
     # Thinking Machines
     "thinkingmachines/Inkling": "Inkling",
     "thinkingmachines/Inkling-Small": "Inkling Small",
@@ -236,6 +226,26 @@ MODEL_LABELS: dict[str, str] = {
     "deepseek-v4.1-flash-abliterated": "DeepSeek V4.1 Flash Abliterated",
     "deepseek-v4.1-flash-fast": "DeepSeek V4.1 Flash Fast",
     "minimax-m3.1-flash": "MiniMax M3.1 Flash",
+    # Amazon Bedrock (Converse API)
+    "anthropic.claude-opus-5": "Claude Opus 5",
+    "anthropic.claude-sonnet-5": "Claude Sonnet 5",
+    "anthropic.claude-fable-5-2": "Claude Fable 5.2",
+    "anthropic.claude-opus-5-5": "Claude Opus 5.5",
+    "anthropic.claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "anthropic.claude-haiku-5-5": "Claude Haiku 5.5",
+    "openai.gpt-6.1-sol": "GPT-6.1 Sol",
+    "openai.gpt-6-sol": "GPT-6 Sol",
+    "openai.gpt-5.6-sol": "GPT-5.6 Sol",
+    "amazon.ergo-1.0": "Amazon Ergo 1.0",
+    "amazon.nova-2-lite-v1:0": "Amazon Nova 2 Lite",
+    "openai.gpt-oss-120b-1:0": "GPT-OSS 120B",
+    "openai.gpt-oss-20b-1:0": "GPT-OSS 20B",
+    "deepseek.v3.2": "DeepSeek V3.2",
+    "qwen.qwen3-coder-next": "Qwen3 Coder Next",
+    "zai.glm-5.3": "GLM-5.3",
+    "zai.glm-5": "GLM-5",
+    "xai.grok-4.7": "Grok 4.7",
+    "minimax.minimax-m2.5": "MiniMax M2.5",
 }
 
 # Per-provider default model used when only a provider is selected. Covers the
@@ -267,6 +277,7 @@ PROVIDER_DEFAULT_MODEL: dict[ModelProvider, str] = {
     ModelProvider.TINKER: "Qwen/Qwen3-8B",
     ModelProvider.PERPLEXITY_AGENT: "openai/gpt-5.6-sol",
     ModelProvider.REFUSELESS: "glm-5.3-abliterated",
+    ModelProvider.BEDROCK: bedrock_catalog.DEFAULT_MODEL,
 }
 
 UI_DEFAULT_PROVIDER = ModelProvider.MOONSHOT.value
@@ -316,6 +327,9 @@ def _api_key_env(provider: ModelProvider) -> str:
         return "TINKER_API_KEY"
     if provider == ModelProvider.PERPLEXITY_AGENT:
         return "PERPLEXITY_API_KEY"
+    if provider == ModelProvider.BEDROCK:
+        # Amazon Bedrock's own name for its bearer API key.
+        return "AWS_BEARER_TOKEN_BEDROCK"
     return f"{provider.value.upper()}_API_KEY"
 
 

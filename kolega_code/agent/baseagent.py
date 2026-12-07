@@ -1932,7 +1932,7 @@ class BaseAgent(LogMixin):
             max_retries=model_config.rate_limits.max_retries,
             requests_per_minute=model_config.rate_limits.requests_per_minute,
             tokens_per_minute=model_config.rate_limits.tokens_per_minute,
-            token_manager=self.config.get_chatgpt_token_manager(),
+            token_manager=self.config.get_token_manager(model_config.provider),
             usage_ledger=self.usage_ledger,
             trace_sink=self.llm_trace_sink,
             **self.config.llm_client_kwargs(model_config),
@@ -2174,6 +2174,11 @@ class BaseAgent(LogMixin):
             bytes_received=bytes_received,
             partial_output=bytes_received > 0,
         )
+
+    def _reset_llm_retry_state(self) -> None:
+        self._consecutive_llm_retries = 0
+        self._zero_output_stalls = 0
+        self._llm_retry_budget_started = None
 
     def _remaining_llm_retry_budget(self) -> Optional[float]:
         if self._llm_retry_budget_started is None:
@@ -3145,6 +3150,9 @@ class BaseAgent(LogMixin):
         stop_overrides = 0
         silent_turn_nudges = 0
         truncated_turn_nudges = 0
+        # The retry budgets bound one turn. A turn that ended without a clean stream (retries
+        # exhausted, cancelled mid-backoff) leaves them armed, so every turn starts over.
+        self._reset_llm_retry_state()
         iterations = 0
         pending_context_usage_reminder = False
         while stop_reason not in ["end_turn", "max_tokens", "stop_sequence"]:
@@ -3418,9 +3426,7 @@ class BaseAgent(LogMixin):
                 committing_history = False
                 # A clean stream resets the transient-failure budget, so the cap measures
                 # only consecutive failures, not lifetime failures across the turn.
-                self._consecutive_llm_retries = 0
-                self._zero_output_stalls = 0
-                self._llm_retry_budget_started = None
+                self._reset_llm_retry_state()
                 # Likewise, a response with a tool call or visible text resets the
                 # silent-turn budget: the cap measures only consecutive silence.
                 if not self._is_silent_turn(assistant_message):

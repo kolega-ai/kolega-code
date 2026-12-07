@@ -38,7 +38,7 @@ Error Mapping:
 import asyncio
 import re
 import sys
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 if TYPE_CHECKING:
     # Type hints only. Vendor SDK exception classes are imported lazily inside the
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from .models import Message
 
 from ..config import ModelProvider
+from . import bedrock
 
 
 class LLMError(Exception):
@@ -198,6 +199,7 @@ def _provider_display_name(provider: str | None) -> str:
         ModelProvider.VERCEL_AI_GATEWAY.value: "Vercel AI Gateway",
         ModelProvider.PERPLEXITY_AGENT.value: "Perplexity",
         ModelProvider.REFUSELESS.value: "Refuseless",
+        ModelProvider.BEDROCK.value: "Amazon Bedrock",
     }
     if not provider:
         return "The selected provider"
@@ -239,6 +241,11 @@ def llm_error_message(error: LLMError, model: str | None = None) -> str:
     provider_name = _provider_display_name(error.provider)
     model_label = f"/{model}" if model else ""
     provider_model = f"{provider_name}{model_label}"
+
+    if error.provider == ModelProvider.BEDROCK.value:
+        bedrock_message = _bedrock_error_message(error, provider_model)
+        if bedrock_message is not None:
+            return bedrock_message
 
     if isinstance(error, LLMContextWindowExceededError):
         return (
@@ -284,12 +291,34 @@ def llm_error_message(error: LLMError, model: str | None = None) -> str:
     return f"{provider_model} returned an error: {error}"
 
 
+def _bedrock_error_message(error: LLMError, provider_model: str) -> Optional[str]:
+    if isinstance(error, LLMAuthenticationError):
+        return (
+            f"{provider_model} could not authenticate. Run /login bedrock, set {bedrock.API_KEY_ENV}, or export "
+            f"{bedrock.ACCESS_KEY_ENV} and {bedrock.SECRET_KEY_ENV}. A long-term Bedrock API key only works in the "
+            "AWS region it was created in."
+        )
+    if isinstance(error, LLMPermissionDeniedError):
+        return (
+            f"{provider_model} rejected this request because the credentials lack access. Enable model access for "
+            "this model in the Amazon Bedrock console for the selected AWS region, and grant bedrock:InvokeModel "
+            "(or bedrock:CallWithBearerToken for an API key)."
+        )
+    if isinstance(error, LLMNotFoundError):
+        return (
+            f"{provider_model} was not found or is not available in the selected AWS region. Check the model id in "
+            "Settings or with /model; newer models need an inference profile id such as global.anthropic.claude-sonnet-5."
+        )
+    return None
+
+
 _PROVIDER_ERROR_PREFIXES = (
     "OpenAI APIError: ",
     "AnthropicError: ",
     "GoogleAPIError: ",
     "Google APIError: ",
     "Tinker request error: ",
+    "BedrockError: ",
     "Invalid parameter: ",
     "Missing required parameter: ",
     "Invalid parameter type: ",
@@ -675,6 +704,110 @@ def map_tinker_errors(error: Exception, provider: str | None = None) -> Optional
         if status >= 500:
             return LLMInternalServerError(message=f"Tinker server error: {message}", provider=provider)
     return None
+
+
+_BEDROCK_CONTEXT_PHRASES = (
+    "model_context_window_exceeded",
+    "exceed the model context window",
+    "exceeds the model context window",
+    "input length and `maxtokens` exceed",
+    "prompt is too long",
+)
+_BEDROCK_NOT_FOUND_PHRASES = (
+    "isn't supported in region",
+    "not supported in region",
+    "on-demand throughput isn't supported",
+    "invocation of model id",
+    "does not support inference profile",
+    "could not resolve the inference profile",
+    "the provided model identifier is invalid",
+    "data retention mode",
+)
+_BEDROCK_PERMISSION_PHRASES = (
+    "marked by provider as legacy",
+    "is not available for this account",
+)
+_BEDROCK_AUTH_PHRASES = (
+    "credential should be scoped to a valid region",
+    "security token included in the request is invalid",
+    "signature we calculated does not match",
+    "request is missing authentication token",
+    "unable to locate credentials",
+)
+_BEDROCK_RATE_LIMIT_TYPES = frozenset(
+    {"ThrottlingException", "ModelNotReadyException", "ServiceQuotaExceededException", "TooManyRequestsException"}
+)
+_BEDROCK_INTERNAL_TYPES = frozenset(
+    {"ModelErrorException", "InternalServerException", "ServiceUnavailableException", "InternalFailure"}
+)
+
+
+def bedrock_error_type(status: Optional[int], body: Any, headers: Optional[Mapping[str, str]]) -> tuple[str, str]:
+    """Return ``(type_name, message)`` from a Converse error body or an event-stream exception frame."""
+    error_type = ""
+    message = ""
+    if isinstance(body, Mapping):
+        # Coral envelopes (an unknown route answers 200 with {"Output": {"__type": ...}}).
+        output = body.get("Output")
+        nested = output if isinstance(output, Mapping) else {}
+        error_type = str(
+            body.get("__type") or body.get("exception") or nested.get("__type") or nested.get("exception") or ""
+        )
+        message = str(body.get("message") or body.get("Message") or nested.get("message") or "")
+    if headers:
+        raw_type = headers.get("x-amzn-errortype") or headers.get("X-Amzn-ErrorType") or ""
+        error_type = error_type or str(raw_type).split(":", 1)[0]
+    error_type = error_type.split("#", 1)[-1]
+    # ConverseStream names its exception members in lower camel case (throttlingException).
+    if error_type:
+        error_type = error_type[0].upper() + error_type[1:]
+    return error_type, message
+
+
+def map_bedrock_error(
+    status: Optional[int],
+    body: Any = None,
+    headers: Optional[Mapping[str, str]] = None,
+    *,
+    provider: str = ModelProvider.BEDROCK.value,
+) -> LLMError:
+    """Map a Converse HTTP error or ``ConverseStream`` exception event to an LLMError."""
+    error_type, message = bedrock_error_type(status, body, headers)
+    text = f"{error_type}: {message}".lower()
+    detail = f"BedrockError: {error_type}: {message}".rstrip(": ")
+
+    if (
+        any(phrase in text for phrase in _BEDROCK_CONTEXT_PHRASES)
+        or error_type == "ModelContextWindowExceededException"
+    ):
+        return LLMContextWindowExceededError(message=detail, provider=provider)
+    if any(phrase in text for phrase in _BEDROCK_PERMISSION_PHRASES):
+        return LLMPermissionDeniedError(message=detail, provider=provider)
+    if error_type == "ResourceNotFoundException" or status == 404:
+        return LLMNotFoundError(message=detail, provider=provider)
+    if error_type == "ValidationException" or (status == 400 and not error_type):
+        if any(phrase in text for phrase in _BEDROCK_NOT_FOUND_PHRASES):
+            return LLMNotFoundError(message=detail, provider=provider)
+        return LLMInvalidRequestError(message=detail, provider=provider)
+    if error_type in _BEDROCK_RATE_LIMIT_TYPES or status == 429:
+        return LLMRateLimitError(message=detail, provider=provider)
+    if error_type == "ModelTimeoutException" or status == 408:
+        return LLMTimeout(message=detail, provider=provider)
+    if error_type in _BEDROCK_INTERNAL_TYPES or (status is not None and status >= 500):
+        return LLMInternalServerError(message=detail, provider=provider)
+    # A region-scoped key or a bad signature is reported as AccessDenied with a
+    # recognisable phrase; the fix is a different credential, not more permissions.
+    if (
+        status == 401
+        or any(phrase in text for phrase in _BEDROCK_AUTH_PHRASES)
+        or error_type in {"UnauthorizedException", "UnrecognizedClientException", "InvalidSignatureException"}
+    ):
+        return LLMAuthenticationError(message=detail, provider=provider)
+    if error_type == "AccessDeniedException" or status == 403:
+        return LLMPermissionDeniedError(message=detail, provider=provider)
+    if status is not None and 400 <= status < 500:
+        return LLMInvalidRequestError(message=detail, provider=provider)
+    return LLMError(message=detail, provider=provider)
 
 
 def _is_aiohttp_client_error(error: Exception) -> bool:

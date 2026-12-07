@@ -13,9 +13,8 @@ in each direction:
 
 - **Outbound**: the gateway calls ``send_text``/``edit_text``/… with the
   envelope's ``chat_id``. Capability flags tell the gateway what the platform
-  can do (edit in place, inline buttons, typing indicators, chunk limits) so the
-  router and stream bridge never need to know which platform they are talking
-  to.
+  can do (edit in place, chunk limits) so the router and stream bridge never
+  need to know which platform they are talking to.
 
 The contract deliberately does not assume in-process async libraries: a future
 WhatsApp adapter will be a Node (Baileys) sidecar subprocess speaking local
@@ -34,9 +33,6 @@ import abc
 import asyncio
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Sequence
-
-STREAMING_FINAL_ONLY = "final_only"
-STREAMING_EDIT_IN_PLACE = "edit_in_place"
 
 
 @dataclass(frozen=True)
@@ -108,12 +104,7 @@ class AdapterCapabilities:
     """What one platform can do; the gateway reads these, never platform SDKs."""
 
     supports_edits: bool = False
-    supports_delete: bool = False
-    supports_inline_buttons: bool = False
-    supports_typing: bool = False
-    supports_groups: bool = False
     text_chunk_limit: int = 4096
-    streaming_mode: str = STREAMING_FINAL_ONLY
 
 
 @dataclass(frozen=True)

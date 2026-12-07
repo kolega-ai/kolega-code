@@ -393,6 +393,11 @@ class CliSettings:
     # Account that scopes Cloudflare Workers AI requests (not a secret; the API
     # token lives in api_keys). Additive optional field — absent -> None.
     cloudflare_account_id: Optional[str] = None
+    # Amazon Bedrock connection facts (not secrets; the API key lives in api_keys
+    # and the Identity Center sign-in in oauth_tokens). Additive — absent -> None.
+    bedrock_region: Optional[str] = None
+    bedrock_sso_start_url: Optional[str] = None
+    bedrock_sso_region: Optional[str] = None
     schema_version: int = SETTINGS_SCHEMA_VERSION
     # The document this instance was loaded from, used as the merge base by
     # SettingsStore.save(). Never serialized.
@@ -465,6 +470,9 @@ class CliSettings:
             usage_pricing=data["usage_pricing"] if isinstance(data.get("usage_pricing"), dict) else {},
             # Additive optional field; absent in older files -> None.
             cloudflare_account_id=_coerce_optional_text(data.get("cloudflare_account_id")),
+            bedrock_region=_coerce_optional_text(data.get("bedrock_region")),
+            bedrock_sso_start_url=_coerce_optional_text(data.get("bedrock_sso_start_url")),
+            bedrock_sso_region=_coerce_optional_text(data.get("bedrock_sso_region")),
         )
 
     def to_dict(self) -> dict:
@@ -502,6 +510,9 @@ class CliSettings:
             "custom_endpoints": self.custom_endpoints,
             "usage_pricing": self.usage_pricing,
             "cloudflare_account_id": self.cloudflare_account_id,
+            "bedrock_region": self.bedrock_region,
+            "bedrock_sso_start_url": self.bedrock_sso_start_url,
+            "bedrock_sso_region": self.bedrock_sso_region,
         }
 
     def get_api_key(self, provider: str) -> Optional[str]:

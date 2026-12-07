@@ -3,6 +3,8 @@
 import gc
 import os
 import tempfile
+import webbrowser
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -51,6 +53,18 @@ CLI_CONFIG_ENV_KEYS = {
     "KOLEGA_CODE_VERCEL_AI_GATEWAY_SORT",
     "KOLEGA_CODE_VERCEL_AI_GATEWAY_CATALOG",
     "KOLEGA_CODE_DISABLE_VERCEL_AI_GATEWAY_CATALOG",
+    "BEDROCK_API_KEY",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_SSO_START_URL",
+    "AWS_SSO_REGION",
+    "KOLEGA_CODE_BEDROCK_CATALOG",
+    "KOLEGA_CODE_DISABLE_BEDROCK_CATALOG",
 }
 
 
@@ -80,6 +94,8 @@ def isolated_cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for key in {*API_KEY_ENV.values(), *CLI_CONFIG_ENV_KEYS}:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("KOLEGA_CODE_STATE_DIR", str(tmp_path / "state"))
+    # No unit test may reach a developer's real AWS credentials through the shared file.
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "no-aws-credentials"))
 
 
 @pytest.fixture
@@ -110,3 +126,29 @@ def isolated_temp_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     touch the developer's real temp dir.
     """
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+
+@pytest.fixture(autouse=True)
+def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Keep ``webbrowser`` from reaching the developer's desktop.
+
+    OAuth and device-code sign-in flows open the system browser by default. A
+    test that drives one without passing ``open_browser=False`` or a fake must
+    fail here instead of popping a window on the machine running the suite.
+    Returns the URLs that were attempted; the test fails at teardown if any
+    were, because sign-in flows swallow browser errors by design.
+    """
+    opened: list[str] = []
+
+    def refuse(url: str, *args: object, **kwargs: object) -> bool:
+        opened.append(str(url))
+        raise AssertionError(
+            f"a test tried to open a real browser at {url!r}; pass open_browser=False or patch webbrowser.open"
+        )
+
+    for name in ("open", "open_new", "open_new_tab"):
+        monkeypatch.setattr(webbrowser, name, refuse)
+    yield opened
+    assert not opened, (
+        f"a test tried to open a real browser at {opened!r}; pass open_browser=False or patch webbrowser.open"
+    )

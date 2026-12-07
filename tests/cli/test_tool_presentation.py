@@ -204,26 +204,35 @@ async def test_details_remain_complete_and_selectable_across_resize(
             lambda: any(
                 widget.entry.tool_call_id == "details"
                 and widget.query(CollapsibleTitle)
-                and widget.query(".tool-command-preview")
-                and widget.query(".tool-details")
+                and (kind == "path" or widget.query(".tool-command-preview"))
                 for widget in app.query(ToolEntryWidget)
             ),
         )
         widget = app.query(ToolEntryWidget).last()
         title = widget.query_one(CollapsibleTitle)
         collapsible = widget.query_one(Collapsible)
-        preview = widget.query_one(".tool-command-preview", Static)
-        details = widget.query_one(".tool-details", Static)
-        await _wait_for_layout(pilot, lambda: title.size.height == 1 and (kind == "path" or preview.size.height == 2))
+        await _wait_for_layout(
+            pilot,
+            lambda: (
+                title.size.height == 1
+                and (kind == "path" or any(p.size.height == 2 for p in widget.query(".tool-command-preview")))
+            ),
+        )
+        assert not widget.query(".tool-details")
         if kind == "path":
             assert "target.py" in title.render_line(0).text
-            assert not preview.display
+            assert not widget.query(".tool-command-preview")
         else:
+            preview = widget.query_one(".tool-command-preview", Static)
             assert preview.display
         title.focus()
         await pilot.press("enter")
-        await _wait_for_layout(pilot, lambda: not collapsible.collapsed and details.size.height > 0)
-        assert not preview.display
+        await _wait_for_layout(
+            pilot,
+            lambda: not collapsible.collapsed and any(d.size.height > 0 for d in widget.query(".tool-details")),
+        )
+        details = widget.query_one(".tool-details", Static)
+        assert not any(p.display for p in widget.query(".tool-command-preview"))
         assert str(details.render()) == value
         assert details.get_selection(Selection(None, None)) == (value, "\n")
         app._render_event(_event("tool_result", name, "details", args, "UNMODIFIED_OUTPUT"))
@@ -235,7 +244,12 @@ async def test_details_remain_complete_and_selectable_across_resize(
             assert str(details.render()) == value
             assert widget.entry.full_content == "UNMODIFIED_OUTPUT"
         collapsible.collapsed = True
-        await _wait_for_layout(pilot, lambda: kind == "path" or preview.display and preview.size.height == 2)
+        await _wait_for_layout(
+            pilot,
+            lambda: (
+                kind == "path" or any(p.display and p.size.height == 2 for p in widget.query(".tool-command-preview"))
+            ),
+        )
         assert not details.is_on_screen
 
 
@@ -252,8 +266,11 @@ async def test_long_command_moves_back_into_title_when_terminal_widens(
             pilot, lambda: any(widget.entry.tool_call_id == "resize" for widget in app.query(ToolEntryWidget))
         )
         widget = app.query(ToolEntryWidget).last()
+        await _wait_for_layout(
+            pilot,
+            lambda: any(p.display and p.size.height > 0 for p in widget.query(".tool-command-preview")),
+        )
         preview = widget.query_one(".tool-command-preview", Static)
-        await _wait_for_layout(pilot, lambda: preview.display and preview.size.height > 0)
         await pilot.resize_terminal(140, 30)
         await _wait_for_layout(pilot, lambda: command in Text.from_markup(widget._title).plain and not preview.display)
         assert widget.query_one(Collapsible).collapsed
@@ -304,7 +321,7 @@ async def test_multifile_previews_keep_each_file_once_and_single_edits_have_no_d
         single_widget = next(widget for widget in app.query(ToolEntryWidget) if widget.entry.tool_call_id == "single")
         single_widget.query_one(Collapsible).collapsed = False
         await _wait_for_layout(pilot, lambda: any(body.is_on_screen for body in single_widget.query(".tool-body")))
-        assert not single_widget.query_one(".tool-details", Static).display
+        assert not single_widget.query(".tool-details")
 
 
 @pytest.mark.asyncio
@@ -403,8 +420,10 @@ async def test_drag_selects_expanded_literal_command_and_preserves_toggle(
         widget = app.query(ToolEntryWidget).last()
         collapsible = widget.query_one(Collapsible)
         collapsible.collapsed = False
+        await _wait_for_layout(
+            pilot, lambda: any(d.size.height == 2 and d.is_on_screen for d in widget.query(".tool-details"))
+        )
         details = widget.query_one(".tool-details", Static)
-        await _wait_for_layout(pilot, lambda: details.size.height == 2 and details.is_on_screen)
         await pilot.mouse_down(details, offset=(0, 0))
         await pilot._post_mouse_events([events.MouseMove], details, offset=(9, 1), button=1)
         await pilot.mouse_up(details, offset=(9, 1))

@@ -59,6 +59,7 @@ provider or model.
 | `TINKER_API_KEY` | Thinking Machines — both the `thinking_machines` (Anthropic-compatible) and `tinker` (native SDK) providers |
 | `PERPLEXITY_API_KEY` | Perplexity Agent API |
 | `REFUSELESS_API_KEY` | Refuseless |
+| `AWS_BEARER_TOKEN_BEDROCK` | Amazon Bedrock (bearer API key; `BEDROCK_API_KEY` is also accepted). Also needs `AWS_REGION` — see [Amazon Bedrock](#amazon-bedrock) |
 
 The local `llama` provider needs no key. The `zai` key authenticates against Z.AI's
 Anthropic-compatible endpoint (it is the key Z.AI also documents as `ANTHROPIC_AUTH_TOKEN`).
@@ -113,6 +114,25 @@ requires `MISTRAL_API_KEY` or a key saved in Settings.
 the Global API Key does not work. `kolega-code models refresh --provider
 cloudflare_workers_ai` needs both the token and the account ID (from the
 environment or Settings).
+
+### Amazon Bedrock
+
+| Variable | Purpose |
+| --- | --- |
+| `AWS_REGION` | The AWS region that serves Amazon Bedrock requests (e.g. `us-east-1`). Overrides the AWS region saved under Settings → Providers. Required whenever a Bedrock model is in use. |
+| `AWS_DEFAULT_REGION` | Fallback region when `AWS_REGION` is unset. |
+| `AWS_BEARER_TOKEN_BEDROCK` | A Bedrock API key, sent as a bearer token. Takes precedence over every other source. A long-term key only works in the region it was created in. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | AWS credentials used to SigV4-sign requests when no API key and no Identity Center sign-in are present. |
+| `AWS_SESSION_TOKEN` | Session token for temporary AWS credentials. |
+| `AWS_PROFILE` | A static profile in `AWS_SHARED_CREDENTIALS_FILE` or `~/.aws/credentials` (`default` when unset). Profiles needing `credential_process`, `sso-session`, or an assumed role are not evaluated. |
+| `AWS_SHARED_CREDENTIALS_FILE` | Path to the shared credentials file. |
+| `KOLEGA_CODE_BEDROCK_CATALOG` | Read the refreshed model cache from this path instead of the state directory. |
+| `KOLEGA_CODE_DISABLE_BEDROCK_CATALOG` | Ignore any refreshed cache and use only the catalog bundled with this release. |
+
+`/login bedrock` signs in through IAM Identity Center instead; its tokens live in
+settings.json, and the sign-in needs no environment variables beyond the region.
+`kolega-code models refresh --provider bedrock` is keyless — it re-reads AWS's
+published API compatibility table.
 
 ### OpenRouter tuning
 

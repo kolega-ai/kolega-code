@@ -68,7 +68,7 @@ def test_public_config_accepts_refuseless_and_keeps_existing_defaults() -> None:
     config = AgentConfig(refuseless_api_key=FAKE_KEY, long_context_config=_route(), fast_config=_route())
 
     assert ModelProvider("refuseless") is PROVIDER
-    assert list(ModelProvider)[-1] is PROVIDER
+    assert list(ModelProvider)[-2] is PROVIDER
     assert config.get_api_key(PROVIDER) == FAKE_KEY
     assert config.llm_client_kwargs(_route()) == {}
     defaults = AgentConfig(anthropic_api_key="fake-anthropic-key")
@@ -202,9 +202,9 @@ def test_refuseless_environment_secret_is_redacted(monkeypatch: pytest.MonkeyPat
 
 
 def test_registry_appends_refuseless_without_changing_existing_ui_defaults() -> None:
-    assert list(PROVIDER_LABELS)[-1] is PROVIDER
+    assert list(PROVIDER_LABELS)[-2] is PROVIDER
     assert PROVIDER_LABELS[PROVIDER] == "Refuseless"
-    assert list(PROVIDER_DEFAULT_MODEL)[-1] is PROVIDER
+    assert list(PROVIDER_DEFAULT_MODEL)[-2] is PROVIDER
     assert default_model_for_provider(PROVIDER) == MODEL
     assert UI_DEFAULT_PROVIDER == "moonshot"
     assert UI_DEFAULT_MODEL == "kimi-k3"

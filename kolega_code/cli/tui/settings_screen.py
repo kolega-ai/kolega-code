@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Optional
 
+from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -19,6 +20,7 @@ from kolega_code.agent.tool_backend.search_backends import (
     DEFAULT_BACKEND as DEFAULT_WEB_SEARCH_BACKEND,
     available_backends,
 )
+from kolega_code.auth.aws_sso import SsoAccountRole, SsoLoginError
 from kolega_code.gateway.stt import DEFAULT_STT_PROVIDER, available_stt_providers
 
 from .. import messages, theme
@@ -166,6 +168,66 @@ class ConfirmMCPDraftScreen(ModalScreen[str]):
             self.dismiss(event.button.id.removeprefix("mcp_draft_"))
 
 
+class SelectAwsRoleScreen(ModalScreen[Optional[SsoAccountRole]]):
+    """Choose an AWS IAM Identity Center account and role during Bedrock sign-in."""
+
+    AUTO_FOCUS = "#aws_role_list"
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False, priority=True)]
+
+    def __init__(self, pairs: list[SsoAccountRole]) -> None:
+        super().__init__()
+        self._pairs = list(pairs)
+
+    def compose(self) -> ComposeResult:
+        options = [
+            f"{pair.account_name or pair.account_id} ({pair.account_id}) — {pair.role_name}" for pair in self._pairs
+        ]
+        with Vertical(id="aws_role_dialog", classes="modal-dialog"):
+            yield Static("Choose AWS account and role", id="aws_role_title")
+            yield Static("Select the IAM Identity Center account and role for Amazon Bedrock.", id="aws_role_copy")
+            yield OptionList(*options, id="aws_role_list")
+            with Horizontal(id="aws_role_buttons"):
+                yield Static("enter Select  ·  esc Cancel", classes="dialog-hint")
+                yield Button("Cancel", id="aws_role_cancel", classes="quiet")
+                yield Button("Select", id="aws_role_confirm", classes="solid-primary")
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    @on(OptionList.OptionSelected, "#aws_role_list")
+    def _on_role_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        if 0 <= event.option_index < len(self._pairs):
+            self.dismiss(self._pairs[event.option_index])
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "aws_role_cancel":
+            event.stop()
+            self.dismiss(None)
+        elif event.button.id == "aws_role_confirm":
+            event.stop()
+            highlighted = self.query_one("#aws_role_list", OptionList).highlighted
+            if highlighted is not None and 0 <= highlighted < len(self._pairs):
+                self.dismiss(self._pairs[highlighted])
+            else:
+                self.dismiss(None)
+
+
+async def choose_aws_role_in_modal(app: Any, pairs: list[SsoAccountRole]) -> SsoAccountRole:
+    """Present ``SelectAwsRoleScreen`` on ``app`` and return the chosen account/role."""
+    future: asyncio.Future[Optional[SsoAccountRole]] = asyncio.get_running_loop().create_future()
+
+    def _on_dismiss(choice: Optional[SsoAccountRole]) -> None:
+        if not future.done():
+            future.set_result(choice)
+
+    app.push_screen(SelectAwsRoleScreen(pairs), _on_dismiss)
+    selected = await future
+    if selected is None:
+        raise SsoLoginError("No AWS account or role was chosen.")
+    return selected
+
+
 class SettingsScreen(ModalScreen[None]):
     """Categorized settings editor with a fixed action footer."""
 
@@ -197,6 +259,9 @@ class SettingsScreen(ModalScreen[None]):
         # providers be edited before Apply, so staging cannot live in the Input alone —
         # its value follows the highlighted row.
         self.pending_api_keys: dict[str, str] = {}
+        # Secondary connection fields (Cloudflare account ID, AWS region) share one Input
+        # that follows the highlighted row, so unapplied text is staged here per provider.
+        self.pending_connection_fields: dict[str, Optional[str]] = {}
         # Whether the Gateway page's "Remove token" was clicked before Apply.
         self.pending_gateway_token_removal = False
         # Which provider the key Input is currently showing. Staging targets this rather
@@ -282,6 +347,17 @@ class SettingsScreen(ModalScreen[None]):
                         id="provider_chatgpt_logout",
                         classes="quiet",
                     )
+                # Amazon Bedrock only: shown by _update_provider_credential_controls.
+                with Vertical(id="provider_bedrock_sso") as bedrock_sso:
+                    bedrock_sso.display = False
+                    yield Static(messages.BEDROCK_SSO_HINT, classes="settings-hint")
+                    yield Label("Access portal start URL")
+                    yield Input(id="provider_bedrock_start_url", placeholder=messages.BEDROCK_SSO_START_URL_PLACEHOLDER)
+                    yield Label("Identity Center region")
+                    yield Input(id="provider_bedrock_sso_region", placeholder=messages.BEDROCK_SSO_REGION_PLACEHOLDER)
+                    with Horizontal(classes="settings-button-row", id="provider_bedrock_row"):
+                        yield Button("Sign in with AWS", id="provider_bedrock_login", classes="quiet")
+                        yield Button("Sign out", id="provider_bedrock_logout", classes="quiet")
                 yield Button(
                     "Test Connection",
                     id="provider_test_connection",
@@ -1053,12 +1129,13 @@ class SettingsScreen(ModalScreen[None]):
             if not isinstance(widget, (Select, Input, Switch)):
                 continue
             widget_id = widget.id or ""
-            # provider_api_key_input follows the highlighted provider rather than holding
-            # one value, so its content is tracked in pending_api_keys, not the snapshot.
+            # provider_api_key_input and provider_account_id_input follow the highlighted
+            # provider rather than holding one value, so their content is tracked in
+            # pending_api_keys / pending_connection_fields, not the snapshot.
             if (
                 not widget_id
                 or widget_id.startswith("mcp_")
-                or widget_id in {"agent_role_select", "provider_api_key_input"}
+                or widget_id in {"agent_role_select", "provider_api_key_input", "provider_account_id_input"}
             ):
                 continue
             value = widget.value
@@ -1075,11 +1152,13 @@ class SettingsScreen(ModalScreen[None]):
             or self.pending_custom_endpoints != self._endpoints_baseline
             or bool(self.pending_api_key_removals)
             or bool(self.pending_api_keys)
+            or bool(self.pending_connection_fields)
         )
 
     def mark_clean(self, *, preserve_memory_draft: bool = False) -> None:
         self.pending_api_key_removals.clear()
         self.pending_api_keys.clear()
+        self.pending_connection_fields.clear()
         baseline = dict(self._snapshot())
         if preserve_memory_draft:
             previous = dict(self._baseline)

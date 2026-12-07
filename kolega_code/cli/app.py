@@ -1796,6 +1796,17 @@ class KolegaCodeApp(
         if event.button.id == "provider_chatgpt_logout":
             self._settings_logout_chatgpt()
             return
+        if event.button.id == "provider_bedrock_login":
+            self.run_worker(
+                self._settings_login_bedrock(),
+                name="bedrock-settings-login",
+                group="auth",
+                exclusive=True,
+            )
+            return
+        if event.button.id == "provider_bedrock_logout":
+            self._settings_logout_bedrock()
+            return
         if event.button.id == "provider_remove_api_key":
             self._settings_remove_api_key()
             return

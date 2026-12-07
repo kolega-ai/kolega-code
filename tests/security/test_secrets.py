@@ -133,6 +133,7 @@ DETECTOR_SAMPLES = [
     ("google-api-key", "AIzaSyA1234567890abcdef"),
     ("github-token", "ghp_abcdefghijklmnopqrstuvwxyz"),
     ("aws-access-key", "AKIAABCDEFGHIJKLMNOP"),
+    ("bedrock-api-key", "ABSK" + "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnop" + "="),
     ("slack-token", "xoxb-1234567890-abcdefgh"),
     ("npm-token", "npm_abcdefghijklmnopqrstuvwxyz"),
     ("cloudflare-token", "cfut_abcdefghijklmnopqrstuvwxyz0123456789ABCD"),
@@ -146,6 +147,18 @@ DETECTOR_SAMPLES = [
 @pytest.mark.parametrize(("category", "text"), DETECTOR_SAMPLES)
 def test_every_detector_category_still_fires(category, text):
     assert category in {finding.category for finding in detect_secrets(text)}
+
+
+def test_bedrock_bearer_key_is_masked_including_its_padding():
+    key = "ABSK" + "abcdefghijklmnopqrstuvwxyz0123456789" * 3 + "="
+    assert len(key) == 113
+
+    out = redact_secrets(f"key {key} end")
+
+    assert key not in out and "abcdefghijklmnopqrstuvwxyz0123456789" not in out
+    assert out.endswith(" end") and "= end" not in out
+    assert [finding.category for finding in detect_secrets(key)] == ["bedrock-api-key"]
+    assert detect_secrets("ABSK keys, ABSKshort, and xABSKabcdefghijklmnopqrstuvwxyz0123456789 are not keys") == ()
 
 
 @pytest.mark.parametrize(

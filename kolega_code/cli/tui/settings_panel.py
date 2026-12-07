@@ -9,16 +9,18 @@ import re
 import shlex
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Literal, Mapping, Optional, TypeVar, cast, overload
+from pathlib import Path
+from typing import Any, Callable, Literal, Mapping, Optional, TypeVar, cast, overload
 from urllib.parse import urlparse
 
 from textual.css.query import NoMatches
 from textual.widget import Widget
 from rich.text import Text
-from textual.widgets import Button, Input, OptionList, Select, Static, Switch
+from textual.widgets import Button, Input, Label, OptionList, Select, Static, Switch
 from textual.widgets.option_list import Option
 
 from kolega_code.auth import constants as chatgpt_constants
+from kolega_code.auth.aws_sso import run_sso_login_flow
 from kolega_code.auth.chatgpt_oauth import run_login_flow
 from kolega_code.config import ModelProvider
 from kolega_code.agent.tool_backend.search_backends import (
@@ -34,7 +36,7 @@ from kolega_code.gateway.stt import (
     stt_provider_names,
 )
 from kolega_code.gateway.access_settings import AccessSettingsError, parse_allowed_users, validate_access_settings
-from kolega_code.llm import cloudflare_workers_ai
+from kolega_code.llm import bedrock, cloudflare_workers_ai
 from kolega_code.llm.specs.custom_endpoints import (
     API_STYLES,
     CUSTOM_PROVIDER_PREFIX,
@@ -69,6 +71,8 @@ from ..config import (
     probe_token_manager,
     provider_connection_kwargs,
     resolved_api_key,
+    resolved_bedrock_region,
+    resolved_cloudflare_account_id,
 )
 from ..model_connection import test_model_connection
 from ..provider_registry import (
@@ -96,6 +100,42 @@ from ..theme import Color, Glyph
 MCP_NEW_SERVER_VALUE = "__new_mcp_server__"
 ENDPOINT_NEW_VALUE = "__new_endpoint__"
 ENDPOINT_NEW_VALUE_LABEL = "New endpoint"
+
+
+@dataclass(frozen=True)
+class ConnectionField:
+    """A provider's second connection input on the Providers page (one shared widget trio)."""
+
+    label: str
+    placeholder: str
+    hint: str
+    settings_attr: str
+    normalize: Callable[[Any], Optional[str]]
+    resolved: Callable[[Path, CliSettings], Optional[str]]
+    required_message: str
+
+
+CONNECTION_FIELDS: dict[str, ConnectionField] = {
+    cloudflare_workers_ai.PROVIDER: ConnectionField(
+        label="Account ID",
+        placeholder=messages.CLOUDFLARE_ACCOUNT_ID_PLACEHOLDER,
+        hint=messages.CLOUDFLARE_ACCOUNT_ID_HINT,
+        settings_attr="cloudflare_account_id",
+        normalize=cloudflare_workers_ai.normalize_account_id,
+        resolved=resolved_cloudflare_account_id,
+        required_message=messages.CLOUDFLARE_ACCOUNT_ID_REQUIRED,
+    ),
+    bedrock.PROVIDER: ConnectionField(
+        label="AWS region",
+        placeholder=messages.BEDROCK_REGION_PLACEHOLDER,
+        hint=messages.BEDROCK_REGION_HINT,
+        settings_attr="bedrock_region",
+        normalize=bedrock.normalize_region,
+        resolved=resolved_bedrock_region,
+        required_message=messages.BEDROCK_REGION_REQUIRED,
+    ),
+}
+_UNSET = object()
 ENDPOINT_THINKING_OPTIONS = [
     ("Reasoning effort (Chat)", "openai_reasoning_effort"),
     ("Responses reasoning", "openai_responses_reasoning"),
@@ -698,35 +738,103 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
             draft.api_keys.pop(removed_provider, None)
         for staged_provider, staged_key in screen.pending_api_keys.items():
             draft.set_api_key(staged_provider, staged_key)
-        draft.cloudflare_account_id = self._typed_cloudflare_account_id()
+        for field_provider, field in CONNECTION_FIELDS.items():
+            setattr(draft, field.settings_attr, self._typed_connection_field(field_provider))
         return draft
 
-    def _typed_cloudflare_account_id(self) -> Optional[str]:
-        """The Account ID field's raw text (blank -> None); the saved value when the page is not mounted."""
+    def _typed_connection_field(self, provider: str) -> Optional[str]:
+        """The raw text staged for ``provider``'s connection field (blank -> None).
+
+        The shared Input shows the highlighted provider's text; other providers keep
+        theirs in the screen's pending map, and the saved value stands in when the
+        Providers page is not mounted.
+        """
+        field = CONNECTION_FIELDS.get(provider)
+        if field is None:
+            return None
+        screen = getattr(self, "_settings_screen", None)
         try:
             typed = self._settings_query_one("#provider_account_id_input", Input).value.strip()
         except NoMatches:
-            return self.settings.cloudflare_account_id
+            return getattr(self.settings, field.settings_attr, None)
+        if screen is not None and provider != getattr(screen, "credential_provider", None):
+            return screen.pending_connection_fields.get(provider, getattr(self.settings, field.settings_attr, None))
         return typed or None
 
-    def _cloudflare_account_id_error(self) -> Optional[str]:
+    def _connection_field_error(self, provider: str) -> Optional[str]:
+        field = CONNECTION_FIELDS.get(provider)
+        if field is None:
+            return None
         try:
-            cloudflare_workers_ai.normalize_account_id(self._typed_cloudflare_account_id())
+            field.normalize(self._typed_connection_field(provider))
         except ValueError as exc:
-            return str(exc)
+            return f"{field.label}: {exc}"
         return None
 
-    def _populate_cloudflare_account_input(self) -> None:
+    def _connection_field_error_any(self) -> Optional[str]:
+        for provider in CONNECTION_FIELDS:
+            error = self._connection_field_error(provider)
+            if error is not None:
+                return error
+        return None
+
+    def _populate_connection_field_input(self, provider: str, *, use_saved: bool = False) -> None:
+        """Show ``provider``'s staged or saved connection value in the shared Input.
+
+        ``use_saved`` drops any staged text and shows the saved value, so the Input
+        reflects the normalized value an Apply just persisted.
+        """
+        field = CONNECTION_FIELDS.get(provider)
+        screen = getattr(self, "_settings_screen", None)
+        if field is None or screen is None:
+            return
         try:
             account_input = self._settings_query_one("#provider_account_id_input", Input)
         except NoMatches:
             return
-        account_input.value = self.settings.cloudflare_account_id or ""
+        staged = screen.pending_connection_fields.pop(provider, _UNSET)
+        value = getattr(self.settings, field.settings_attr, None)
+        if not use_saved and staged is not _UNSET:
+            value = staged
+        account_input.value = value or ""
+
+    def _bank_visible_connection_field(self, provider: Optional[str]) -> None:
+        """Stage the shared Input's text against ``provider`` when it differs from the saved value."""
+        field = CONNECTION_FIELDS.get(provider or "")
+        screen = getattr(self, "_settings_screen", None)
+        if field is None or screen is None:
+            return
+        try:
+            typed = self._settings_query_one("#provider_account_id_input", Input).value.strip()
+        except NoMatches:
+            return
+        saved = getattr(self.settings, field.settings_attr, None) or ""
+        if typed != saved:
+            screen.pending_connection_fields[provider or ""] = typed or None
+        else:
+            screen.pending_connection_fields.pop(provider, None)
+
+    def _typed_bedrock_sso(self) -> tuple[Optional[str], Optional[str]]:
+        try:
+            start_url = self._settings_query_one("#provider_bedrock_start_url", Input).value.strip()
+            sso_region = self._settings_query_one("#provider_bedrock_sso_region", Input).value.strip()
+        except NoMatches:
+            return self.settings.bedrock_sso_start_url, self.settings.bedrock_sso_region
+        return start_url or None, sso_region or None
+
+    def _bedrock_sso_error(self) -> Optional[str]:
+        start_url, sso_region = self._typed_bedrock_sso()
+        if sso_region and bedrock.normalize_sso_region(sso_region) is None:
+            return "Identity Center region: expected an AWS region such as us-east-1."
+        if start_url and not start_url.startswith("https://"):
+            return "Access portal start URL: expected an https:// URL."
+        return None
 
     def _refresh_provider_account_status(self) -> None:
         screen = getattr(self, "_settings_screen", None)
         provider = getattr(screen, "credential_provider", None)
         if provider:
+            self._bank_visible_connection_field(provider)
             self._update_provider_credential_controls(provider)
         self._refresh_provider_row_labels()
 
@@ -754,7 +862,6 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
             provider_list = self._settings_query_one("#provider_list", OptionList)
         except NoMatches:
             return
-        self._populate_cloudflare_account_input()
         draft = self._draft_credential_settings()
         rows = ui_provider_options()
         provider_list.clear_options()
@@ -767,21 +874,24 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
         values = [value for _, value in rows]
         active = self.settings.active_provider
         provider_list.highlighted = values.index(active) if active in values else 0
-        self._switch_provider_credential(self._selected_credential_provider() or values[0])
+        selected = self._selected_credential_provider() or values[0]
+        self._populate_connection_field_input(selected)
+        self._switch_provider_credential(selected)
 
     def _switch_provider_credential(self, provider: str) -> None:
         """Point the credential editor at ``provider``.
 
-        The outgoing provider's typed key is banked first, then ``credential_provider``
-        moves, and only then is the Input rewritten — so the ``Changed`` that rewrite
-        posts is already filed against the incoming provider and cannot clobber the key
-        just banked for the outgoing one.
+        The outgoing provider's typed key and connection field are banked first, then
+        ``credential_provider`` moves, and only then are the Inputs rewritten — so the
+        ``Changed`` events those rewrites post are already filed against the incoming
+        provider and cannot clobber the values just banked for the outgoing one.
         """
         screen = getattr(self, "_settings_screen", None)
         if screen is None or not provider:
             return
         if screen.credential_provider != provider:
             self._commit_visible_api_key()
+            self._bank_visible_connection_field(screen.credential_provider)
             screen.credential_provider = provider
             try:
                 self._settings_query_one("#provider_api_key_input", Input).value = screen.pending_api_keys.get(
@@ -789,6 +899,7 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
                 )
             except NoMatches:
                 return
+            self._populate_connection_field_input(provider)
         self._update_provider_credential_controls(provider)
         self._refresh_provider_row_labels()
 
@@ -836,10 +947,28 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
         """Swap the editor between API-key, ChatGPT sign-in, and custom-endpoint shape."""
         oauth = provider == chatgpt_constants.PROVIDER_KEY
         custom = provider.startswith(CUSTOM_PROVIDER_PREFIX)
-        cloudflare = provider == cloudflare_workers_ai.PROVIDER
+        field = CONNECTION_FIELDS.get(provider)
         for widget_id in ("provider_account_id_label", "provider_account_id_input", "provider_account_id_hint"):
             try:
-                self._settings_query_one(f"#{widget_id}").display = cloudflare
+                self._settings_query_one(f"#{widget_id}").display = field is not None
+            except NoMatches:
+                pass
+        if field is not None:
+            for widget_id, widget_class, text in (
+                ("provider_account_id_label", Label, field.label),
+                ("provider_account_id_hint", Static, field.hint),
+            ):
+                try:
+                    self._settings_query_one(f"#{widget_id}", widget_class).update(text)
+                except NoMatches:
+                    pass
+            try:
+                self._settings_query_one("#provider_account_id_input", Input).placeholder = field.placeholder
+            except NoMatches:
+                pass
+        for widget_id in ("provider_bedrock_sso",):
+            try:
+                self._settings_query_one(f"#{widget_id}").display = provider == bedrock.PROVIDER
             except NoMatches:
                 pass
         for widget_id in ("provider_chatgpt_login", "provider_chatgpt_logout"):
@@ -894,6 +1023,11 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
             signed_in = draft.has_oauth_token(chatgpt_constants.PROVIDER_KEY)
             login.label = "Sign in again" if signed_in else "Sign in with ChatGPT"
             logout.disabled = not signed_in
+            aws_login = self._settings_query_one("#provider_bedrock_login", Button)
+            aws_logout = self._settings_query_one("#provider_bedrock_logout", Button)
+            aws_signed_in = draft.has_oauth_token(bedrock.PROVIDER)
+            aws_login.label = "Sign in again" if aws_signed_in else "Sign in with AWS"
+            aws_logout.disabled = not aws_signed_in
         except NoMatches:
             pass
 
@@ -2487,10 +2621,12 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
             # Removals first, so re-typing a key for a provider you just cleared wins.
             for staged_provider, staged_key in screen.pending_api_keys.items():
                 candidate.set_api_key(staged_provider, staged_key)
-        if self._cloudflare_account_id_error() is None:
-            candidate.cloudflare_account_id = cloudflare_workers_ai.normalize_account_id(
-                self._typed_cloudflare_account_id()
-            )
+        for field_provider, field in CONNECTION_FIELDS.items():
+            if self._connection_field_error(field_provider) is None:
+                setattr(candidate, field.settings_attr, field.normalize(self._typed_connection_field(field_provider)))
+        start_url, sso_region = self._typed_bedrock_sso()
+        candidate.bedrock_sso_start_url = start_url
+        candidate.bedrock_sso_region = bedrock.normalize_sso_region(sso_region) if sso_region else None
         self.settings = candidate
         try:
             candidate.active_provider = provider
@@ -2557,7 +2693,7 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
                 if error is not None:
                     break
         if error is None:
-            error = self._cloudflare_account_id_error()
+            error = self._connection_field_error_any() or self._bedrock_sso_error()
         if error is not None:
             self._set_settings_status(error, "error")
             self._notify_user(error, severity="error")
@@ -2578,7 +2714,7 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
         except NoMatches:
             pass
         # Show the normalized value before the clean baseline is captured.
-        self._populate_cloudflare_account_input()
+        self._populate_connection_field_input(self._selected_credential_provider() or "", use_saved=True)
         try:
             self._settings_query_one("#web_search_api_key_input", Input).value = ""
         except NoMatches:
@@ -2702,6 +2838,81 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
         status.update("ChatGPT sign-out will be saved when you Apply." if removed else "You are not signed in.")
         screen._refresh_apply_label()
 
+    async def _settings_login_bedrock(self) -> None:
+        if self._turn_active or self.agent_worker is not None or self._agent_execution_draining():
+            self._set_settings_status("Stop the active turn before signing in.", "warning")
+            return
+        screen = getattr(self, "_settings_screen", None)
+        if screen is None:
+            return
+        button = self._settings_query_one("#provider_bedrock_login", Button)
+        status = self._settings_query_one("#provider_credential_status", Static)
+        start_url, sso_region = self._typed_bedrock_sso()
+        region = bedrock.normalize_sso_region(sso_region) if sso_region else None
+        if not start_url or region is None:
+            status.update("Enter the access portal start URL and its Identity Center region first.")
+            return
+        button.disabled = True
+        status.update(messages.BEDROCK_LOGIN_STARTING)
+        shown: dict[str, str] = {}
+
+        def _show_code() -> None:
+            parts: list[str] = []
+            if shown.get("url"):
+                parts.append(messages.BEDROCK_LOGIN_URL.format(url=shown["url"]))
+            if shown.get("code"):
+                parts.append(messages.BEDROCK_LOGIN_CODE.format(code=shown["code"]))
+            if parts:
+                status.update("\n".join(parts))
+
+        def on_url(url: str) -> None:
+            shown["url"] = url
+            _show_code()
+
+        def on_user_code(code: str) -> None:
+            shown["code"] = code
+            _show_code()
+
+        from kolega_code.cli.tui.settings_screen import choose_aws_role_in_modal
+
+        try:
+            tokens = await run_sso_login_flow(
+                start_url,
+                region,
+                on_url=on_url,
+                on_user_code=on_user_code,
+                select_account_role=lambda pairs: choose_aws_role_in_modal(self, pairs),
+            )
+        except Exception as exc:
+            status.update(messages.BEDROCK_LOGIN_FAILED.format(error=exc))
+            button.disabled = False
+            return
+        screen.pending_oauth_tokens[bedrock.PROVIDER] = tokens.model_dump(mode="json")
+        self._update_provider_credential_controls(bedrock.PROVIDER)
+        self._refresh_provider_row_labels()
+        status.update(
+            messages.BEDROCK_LOGIN_SUCCESS.format(
+                account=tokens.account_name or tokens.account_id, role=tokens.role_name
+            )
+            + " Apply to save this sign-in."
+        )
+        button.disabled = False
+        screen._refresh_apply_label()
+
+    def _settings_logout_bedrock(self) -> None:
+        screen = getattr(self, "_settings_screen", None)
+        if screen is None:
+            return
+        if self._turn_active or self.agent_worker is not None or self._agent_execution_draining():
+            self._set_settings_status("Stop the active turn before signing out.", "warning")
+            return
+        removed = screen.pending_oauth_tokens.pop(bedrock.PROVIDER, None)
+        status = self._settings_query_one("#provider_credential_status", Static)
+        self._update_provider_credential_controls(bedrock.PROVIDER)
+        self._refresh_provider_row_labels()
+        status.update("AWS sign-out will be saved when you Apply." if removed else messages.BEDROCK_LOGOUT_NONE)
+        screen._refresh_apply_label()
+
     def _merged_endpoints_for_probe(self) -> dict[str, dict]:
         env = load_cli_env(self.project_path)
         overrides = getattr(self, "overrides", None) or CliConfigOverrides()
@@ -2761,17 +2972,19 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
                 return
             base_url = connection.get("base_url")
             default_headers = connection.get("default_headers")
+            region = connection.get("region")
         button.disabled = True
         status.update(messages.PROVIDER_TEST_RUNNING.format(provider=provider, model=model))
         result = await test_model_connection(
             ModelProvider(provider),
             model,
             api_key=resolved_api_key(provider, self.project_path, draft) or "",
-            token_manager=probe_token_manager(draft),
+            token_manager=probe_token_manager(draft, provider),
             usage_ledger=getattr(self, "_usage_ledger", None),
             base_url=base_url,
             api_style=api_style,
             default_headers=default_headers,
+            region=region,
         )
         status.update(result.message)
         button.disabled = False
@@ -2961,5 +3174,7 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
             return "Stored API key will be kept if blank"
         if provider == cloudflare_workers_ai.PROVIDER:
             return messages.CLOUDFLARE_API_TOKEN_PLACEHOLDER
+        if provider == bedrock.PROVIDER:
+            return messages.BEDROCK_API_KEY_PLACEHOLDER
         model = get_ui_model(provider, (ui_model_options(provider) or [("", "")])[0][1])
         return f"{model.provider_label} API key" if model else "API key"

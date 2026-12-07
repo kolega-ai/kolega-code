@@ -4,6 +4,7 @@ watchdog (which captures *where* the event loop is blocked when the UI goes unre
 import io
 import json
 import os
+import re
 import threading
 import time
 import zipfile
@@ -20,6 +21,7 @@ from kolega_code.cli.diagnostics import (
     DiagnosticsLog,
     ResponsivenessWatchdog,
     assemble_bug_bundle,
+    format_all_thread_stacks,
     scrub_secrets,
     scrub_secrets_in_obj,
     write_crash_log,
@@ -182,6 +184,217 @@ def test_watchdog_stop_flushes_the_final_histogram(tmp_path: Path):
     rows = [r for r in _read(diag.path) if r["kind"] == "loop_gap_histogram"]
     assert len(rows) == 1
     assert rows[0]["reason"] == "session_end"
+
+
+_THREAD_HEADER_RE = re.compile(r"(?m)^--- thread (\S+) \((\d+)\) ---$")
+
+
+def test_format_all_thread_stacks_emits_main_thread_first_and_keeps_it_under_busy_pool(tmp_path: Path):
+    """Regression test for #1279: busy worker pools must not push MainThread out of bounded stall dumps."""
+    worker_count = 16
+    ready = threading.Barrier(worker_count + 1)
+    release = threading.Event()
+
+    def _deep_worker(depth: int) -> None:
+        if depth == 0:
+            ready.wait(timeout=10.0)
+            release.wait(timeout=10.0)
+            return
+        _deep_worker(depth - 1)
+
+    workers = [
+        threading.Thread(target=_deep_worker, args=(18,), name=f"busy-worker-{i}", daemon=True)
+        for i in range(worker_count)
+    ]
+    for worker in workers:
+        worker.start()
+
+    diag = DiagnosticsLog(tmp_path, "sess-busy-pool")
+    watchdog = ResponsivenessWatchdog(diag)
+    captured: dict[str, Any] = {}
+
+    def _capture_from_watchdog_thread() -> None:
+        captured["raw"] = format_all_thread_stacks()
+        captured["bounded"] = DiagnosticsLog._bound(diag, captured["raw"])
+        watchdog._record_stall(2.5)
+
+    try:
+        ready.wait(timeout=10.0)
+        capturer = threading.Thread(target=_capture_from_watchdog_thread, name="kolega-watchdog-test")
+        capturer.start()
+        capturer.join(timeout=10.0)
+        assert not capturer.is_alive()
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=10.0)
+
+    raw = captured["raw"]
+    assert len(raw) > DiagnosticsLog.MAX_FIELD_CHARS
+    raw_threads = [name for name, _ in _THREAD_HEADER_RE.findall(raw)]
+    assert raw_threads[0] == threading.main_thread().name
+    assert raw_threads[-1] == "kolega-watchdog-test"
+
+    # Even generic DiagnosticsLog._bound keeps MainThread because it is emitted first.
+    bounded_threads = [name for name, _ in _THREAD_HEADER_RE.findall(captured["bounded"])]
+    assert bounded_threads[0] == threading.main_thread().name
+
+    # Recorded JSONL stall preserves MainThread intact, stays within budget, and marks the cut.
+    stalls = [r for r in _read(diag.path) if r["kind"] == "event_loop_stalled"]
+    assert len(stalls) == 1
+    recorded_stacks = stalls[0]["stacks"]
+    assert len(recorded_stacks) <= DiagnosticsLog.MAX_FIELD_CHARS
+    recorded_threads = [name for name, _ in _THREAD_HEADER_RE.findall(recorded_stacks)]
+    assert recorded_threads[0] == threading.main_thread().name
+    assert "test_format_all_thread_stacks_emits_main_thread_first_and_keeps_it_under_busy_pool" in recorded_stacks
+    assert "…[truncated:" in recorded_stacks
+    assert "other thread" in recorded_stacks
+
+    # Sidecar keeps the full untruncated snapshot with MainThread first.
+    sidecar = (diag.dir / "stalls.log").read_text(encoding="utf-8")
+    sidecar_threads = [name for name, _ in _THREAD_HEADER_RE.findall(sidecar)]
+    assert sidecar_threads[0] == threading.main_thread().name
+    assert len(sidecar_threads) >= worker_count + 2
+    assert "…[truncated:" not in sidecar
+
+
+def test_stall_dump_never_truncates_oversized_main_thread_stack(tmp_path: Path):
+    """Even when MainThread alone exceeds MAX_FIELD_CHARS, it stays intact and other threads are marked omitted."""
+    main_tid = threading.main_thread().ident
+    assert main_tid is not None
+    main_frame = object()
+    worker_a_frame = object()
+    worker_b_frame = object()
+    fake_frames = {
+        2001: worker_a_frame,
+        2002: worker_b_frame,
+        main_tid: main_frame,
+    }
+
+    class _FakeThread:
+        def __init__(self, ident: int, name: str) -> None:
+            self.ident = ident
+            self.name = name
+
+    main_tail_marker = "MAIN_LEAF_FRAME_SENTINEL"
+    main_lines = [f'  File "app.py", line {i}, in frame_{i}\n    work()\n' for i in range(420)]
+    main_lines.append(f'  File "app.py", line 999, in leaf\n    {main_tail_marker}()\n')
+    worker_lines = ['  File "worker.py", line 1, in run\n    wait()\n' for _ in range(20)]
+
+    def _fake_format_stack(frame: object) -> list[str]:
+        return main_lines if frame is main_frame else worker_lines
+
+    fake_threads = [
+        _FakeThread(2001, "worker-a"),
+        _FakeThread(2002, "worker-b"),
+        _FakeThread(main_tid, "MainThread"),
+    ]
+
+    diag = DiagnosticsLog(tmp_path, "sess-huge-main")
+    watchdog = ResponsivenessWatchdog(diag)
+    with (
+        patch("kolega_code.cli.diagnostics.sys._current_frames", return_value=fake_frames),
+        patch("kolega_code.cli.diagnostics.threading.enumerate", return_value=fake_threads),
+        patch("kolega_code.cli.diagnostics.traceback.format_stack", side_effect=_fake_format_stack),
+    ):
+        bounded = format_all_thread_stacks(max_chars=DiagnosticsLog.MAX_FIELD_CHARS)
+        watchdog._record_stall(3.0)
+
+    assert len(bounded) > DiagnosticsLog.MAX_FIELD_CHARS
+    assert main_tail_marker in bounded
+    assert "2 other threads omitted" in bounded
+    assert "--- thread worker-a" not in bounded
+
+    stalls = [r for r in _read(diag.path) if r["kind"] == "event_loop_stalled"]
+    assert len(stalls) == 1
+    assert stalls[0]["stacks"] == bounded
+    assert main_tail_marker in stalls[0]["stacks"]
+
+    sidecar = (diag.dir / "stalls.log").read_text(encoding="utf-8")
+    assert main_tail_marker in sidecar
+    assert "--- thread worker-a (2001) ---" in sidecar
+    assert "--- thread worker-b (2002) ---" in sidecar
+
+
+def test_format_all_thread_stacks_within_budget_omits_marker():
+    main_tid = threading.main_thread().ident
+    assert main_tid is not None
+    fake_frames = {3001: object(), main_tid: object()}
+
+    class _FakeThread:
+        def __init__(self, ident: int, name: str) -> None:
+            self.ident = ident
+            self.name = name
+
+    fake_threads = [_FakeThread(3001, "worker-1"), _FakeThread(main_tid, "MainThread")]
+    with (
+        patch("kolega_code.cli.diagnostics.sys._current_frames", return_value=fake_frames),
+        patch("kolega_code.cli.diagnostics.threading.enumerate", return_value=fake_threads),
+        patch("kolega_code.cli.diagnostics.traceback.format_stack", return_value=['  File "x.py", line 1\n']),
+    ):
+        out = format_all_thread_stacks(max_chars=DiagnosticsLog.MAX_FIELD_CHARS)
+
+    headers = [name for name, _ in _THREAD_HEADER_RE.findall(out)]
+    assert headers == ["MainThread", "worker-1"]
+    assert "…[truncated:" not in out
+
+
+def test_format_all_thread_stacks_partial_worker_and_single_omitted_thread_markers():
+    main_tid = threading.main_thread().ident
+    assert main_tid is not None
+    main_frame = object()
+    worker_a = object()
+    worker_b = object()
+
+    class _FakeThread:
+        def __init__(self, ident: int, name: str) -> None:
+            self.ident = ident
+            self.name = name
+
+    main_lines = ['  File "main.py", line 1, in loop\n    run()\n']
+    long_worker_lines = [f'  File "worker.py", line {i}, in step\n    do_work()\n' for i in range(40)]
+
+    def _fake_format_stack(frame: object) -> list[str]:
+        return main_lines if frame is main_frame else long_worker_lines
+
+    with (
+        patch(
+            "kolega_code.cli.diagnostics.sys._current_frames",
+            return_value={4001: worker_a, main_tid: main_frame},
+        ),
+        patch(
+            "kolega_code.cli.diagnostics.threading.enumerate",
+            return_value=[_FakeThread(4001, "worker-a"), _FakeThread(main_tid, "MainThread")],
+        ),
+        patch("kolega_code.cli.diagnostics.traceback.format_stack", side_effect=_fake_format_stack),
+    ):
+        partial_only = format_all_thread_stacks(max_chars=500)
+
+    assert len(partial_only) <= 500
+    assert "--- thread MainThread" in partial_only
+    assert "--- thread worker-a (4001) ---" in partial_only
+    assert "…[truncated: +" in partial_only
+    assert "other thread" not in partial_only
+
+    with (
+        patch(
+            "kolega_code.cli.diagnostics.sys._current_frames",
+            return_value={4001: worker_a, 4002: worker_b, main_tid: main_frame},
+        ),
+        patch(
+            "kolega_code.cli.diagnostics.threading.enumerate",
+            return_value=[
+                _FakeThread(4001, "worker-a"),
+                _FakeThread(4002, "worker-b"),
+                _FakeThread(main_tid, "MainThread"),
+            ],
+        ),
+        patch("kolega_code.cli.diagnostics.traceback.format_stack", side_effect=_fake_format_stack),
+    ):
+        one_omitted = format_all_thread_stacks(max_chars=500)
+
+    assert len(one_omitted) <= 500
+    assert "1 other thread omitted]" in one_omitted
 
 
 def test_write_crash_log_captures_scrubbed_traceback(tmp_path: Path):
