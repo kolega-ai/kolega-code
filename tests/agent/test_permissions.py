@@ -145,6 +145,16 @@ def test_edit_permission_rule_can_scope_to_path():
             {"operation": "format_document", "path": "../outside/lsp.py"},
             "../outside/lsp.py",
         ),
+        (
+            "browser_take_screenshot",
+            {"filename": "/tmp/screenshots/home-1440.png"},
+            "/tmp/screenshots/home-1440.png",
+        ),
+        (
+            "browser_take_screenshot",
+            {"filename": "../outside/shot.png"},
+            "../outside/shot.png",
+        ),
     ],
 )
 def test_edit_permissions_retain_external_path_spelling(
@@ -189,6 +199,22 @@ def test_claude_edit_permission_uses_file_path():
 
     assert request is not None
     assert request.path == "src/app.py"
+
+
+@pytest.mark.parametrize("inputs", [{}, {"full_page": True}, {"filename": None}, {"filename": ""}, {"filename": "   "}])
+def test_browser_take_screenshot_without_filename_is_not_edit_gated(inputs: dict[str, object]) -> None:
+    assert permission_request_for_tool("browser_take_screenshot", inputs) is None
+
+
+def test_browser_take_screenshot_with_filename_is_edit_gated() -> None:
+    request = permission_request_for_tool("browser_take_screenshot", {"filename": "/tmp/shots/home.png"})
+
+    assert request is not None
+    assert request.kind == PermissionKind.EDIT
+    assert request.path == "/tmp/shots/home.png"
+    assert request.summary == "browser_take_screenshot /tmp/shots/home.png"
+    options = allow_rule_options(request)
+    assert any(opt.rule.match_type == "path" and opt.rule.pattern == "/tmp/shots/home.png" for opt in options)
 
 
 def test_hashline_rename_permission_includes_source_and_destination():

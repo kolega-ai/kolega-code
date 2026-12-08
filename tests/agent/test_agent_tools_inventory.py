@@ -995,6 +995,11 @@ def test_wire_descriptions_document_parameters_only_in_schema(project_path, mock
     dispatch = definitions["dispatch_agent"]
     assert not any(line.strip() == "Args:" for line in dispatch.description.splitlines())
     assert "Available agent_type values:" in dispatch.description
+    assert "reports in text only" in dispatch.description
+    assert "filename under /tmp" in dispatch.description
+    assert "read_image" in dispatch.description
+    assert "frontend-design" in dispatch.description
+    assert "ONLY when the user explicitly asks" not in dispatch.description
 
 
 def test_browser_schema_without_property_descriptions_keeps_args_block(
