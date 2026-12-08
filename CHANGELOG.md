@@ -6,6 +6,30 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+## 0.63.0 - 2026-12-08
+
+### Added
+
+- **Screenshot files from the browser agent.** `browser_take_screenshot` takes an
+  optional `filename` (project-relative or absolute, with `~` and
+  `$KOLEGA_SCRATCHPAD` expansion) and saves the capture through the agent's
+  filesystem, local or sandbox, in addition to returning it, reporting the saved
+  path. The extension must match `image_type`, and `ask` mode prompts for edit
+  permission only when a filename is given, with path-scoped allow rules. The
+  browser agent is now also dispatched for user-requested screenshots and
+  skill-requested reviews such as `frontend-design`'s, and is told to save under
+  `/tmp`: the dispatching agent sees only its text report, and can open the
+  saved file with `read_image`.
+
+### Fixed
+
+- **Duplicate write announcements.** DeepSeek and other Responses-API providers
+  announced each long-content write twice under different ids, leaving a tool
+  card that never completed; each call is now announced once on every provider.
+- **Large binary files in sandboxes.** Sandbox reads and writes use the sandbox
+  files API instead of piping base64 through the shell, so full-page screenshots
+  and other binary writes no longer fail past the ~128 KiB command-line limit.
+
 ## 0.62.0 - 2026-12-08
 
 ### Added
