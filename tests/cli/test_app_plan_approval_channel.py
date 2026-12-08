@@ -762,6 +762,10 @@ async def test_failed_retained_plan_writer_restores_offer_and_requires_an_explic
             else:
                 owner = await _capture(app)
             request = await _request(app)
+            # The save deadline may expire before the worker thread reaches the
+            # blocked writer; wait for it to start instead of assuming the tiny
+            # test timeout only fired after the write began.
+            await _wait(entered.is_set)
             assert entered.is_set() and app._pending_session_saves
             saves = list(app._pending_session_saves)
             assert app.session_runtime.answer_plan_approval(request.request_id, action, client_id=TUI_CLIENT_ID)
