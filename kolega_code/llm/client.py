@@ -119,8 +119,6 @@ class LLMClient:
         self._api_key = api_key  # Store API key privately
         # Refreshing OAuth token manager, used only by the ChatGPT-subscription provider.
         self._token_manager = token_manager
-        # Region-scoped endpoint (Amazon Bedrock); resolved by the config layer.
-        self._region = region
         # Strict per-run context budget (the paired AgentConfig fields, propagated
         # by AgentContext.create_llm_client). When set, generate()/stream() cap the
         # output maximum at max_output_tokens and reject, before any provider call,
