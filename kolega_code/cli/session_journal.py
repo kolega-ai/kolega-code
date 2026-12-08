@@ -436,6 +436,7 @@ class SessionJournal:
         )
         self._listeners: list[Callable[[SessionEvent], None]] = []
         self._parsed_prefix: Optional[_ParsedEventPrefix] = None
+        self._last_read_appended: Optional[int] = None
 
     @property
     def root_stamp(self) -> AgentStamp:
@@ -473,7 +474,23 @@ class SessionJournal:
     def read_events(self, *, repair_tail: bool = True) -> list[SessionEvent]:
         """Read complete events, repairing a partial tail only while holding the session lock."""
         with self._lock:
+            state_was_current = self._loaded and self._recovery_valid
             events = self._read_events_with_recovery_locked(repair_tail=repair_tail)
+            appended = self._last_read_appended
+            if state_was_current and not repair_tail and appended is not None:
+                self._loaded = True
+                self._recovery_valid = True
+                self._next_seq = events[-1].seq + 1 if events else 1
+                # Only the newly parsed suffix needs folding; the prefix was
+                # already folded when the state became current.
+                for event in events[len(events) - appended :]:
+                    if event.event_type == "context.epoch_started":
+                        self._epoch_id = event.epoch_id
+                    self._advance_root_recovery_locked(event)
+                    if not self._recovery_valid:
+                        break
+                if self._recovery_valid:
+                    return events
             self._set_state_from_events_locked(events)
             return events
 
@@ -947,17 +964,20 @@ class SessionJournal:
     def _read_events_locked(self, *, repair_tail: bool, strict_seq: bool = True) -> list[SessionEvent]:
         self._loaded = False
         self._recovery_valid = False
+        self._last_read_appended = None
         if not repair_tail and strict_seq:
             cached = self._read_appended_events_locked()
             if cached is not None:
-                return cached
+                events, appended = cached
+                self._last_read_appended = appended
+                return events
         raw = self._read_event_bytes_locked(repair_tail=repair_tail)
         events = self._parse_event_bytes_locked(raw, strict_seq=strict_seq)
         if strict_seq:
             self._remember_parsed_events_locked(len(raw), events, partial_tail=self._tail_requires_recovery)
         return events
 
-    def _read_appended_events_locked(self) -> Optional[list[SessionEvent]]:
+    def _read_appended_events_locked(self) -> Optional[tuple[list[SessionEvent], int]]:
         """Reuse the cached parse for the unchanged prefix and parse only the appended bytes."""
         cached = self._parsed_prefix
         if cached is None:
@@ -972,7 +992,7 @@ class SessionJournal:
                 return None
             if stat.st_size == cached.offset and stat.st_mtime_ns == cached.mtime_ns:
                 self._tail_requires_recovery = cached.partial_tail
-                return list(cached.events)
+                return list(cached.events), 0
             if stat.st_size <= cached.offset:
                 return None
             os.lseek(fd, cached.offset, os.SEEK_SET)
@@ -987,11 +1007,12 @@ class SessionJournal:
                 self._tail_requires_recovery = True
                 raw = bytes(appended[: appended.rfind(b"\n") + 1])
             events = list(cached.events)
+            prefix_count = len(events)
             self._parse_event_bytes_into_locked(raw, events, expected_seq=events[-1].seq + 1 if events else 1)
             self._remember_parsed_events_locked(
                 cached.offset + len(raw), events, partial_tail=self._tail_requires_recovery
             )
-            return events
+            return events, len(events) - prefix_count
         finally:
             os.close(fd)
 
