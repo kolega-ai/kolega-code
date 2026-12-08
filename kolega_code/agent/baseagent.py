@@ -492,6 +492,10 @@ class BaseAgent(LogMixin):
         # currently absent. See add_volatile_section.
         self._extra_volatile_sections: List[Callable[[], Optional[VolatileSection]]] = []
 
+        # Execution IDs already announced via on_tool_use_start for the active
+        # stream, so execute_single_tool skips a duplicate tool_call event.
+        self._announced_tool_execution_ids: set[str] = set()
+
         # Counts consecutive transient LLM failures (rate-limit / overload) so the turn loop
         # backs off and eventually gives up instead of retrying forever; reset on any good turn.
         self._consecutive_llm_retries = 0
@@ -1597,13 +1601,11 @@ class BaseAgent(LogMixin):
                 tool_subject = self._build_tool_subject(tool_name, inputs)
                 tool_display = self._build_tool_display(tool_name, inputs)
 
-            # Send tool_call message to indicate we're starting execution
-            if not all(
-                [
-                    self.primary_model_config.provider == ModelProvider.ANTHROPIC,
-                    tool_name in self.long_content_tool_calls,
-                ]
-            ):
+            # Send tool_call message to indicate we're starting execution,
+            # unless on_tool_use_start already announced this execution id.
+            already_announced = tool_execution_id in self._announced_tool_execution_ids
+            self._announced_tool_execution_ids.discard(tool_execution_id)
+            if not already_announced:
                 await self.send_chat_message(
                     message_type="tool_call",
                     content=f"Calling {tool_name}",
@@ -2528,15 +2530,18 @@ class BaseAgent(LogMixin):
 
     async def on_tool_use_start(self, tool_call_delta: Dict[str, Any]) -> None:
         """
-        Called when the provider streams a tool_use_start event (Anthropic only).
+        Called when a provider streams a tool_use_start event.
 
         Long-content tools stream large arguments, so announce them as soon as
-        they start instead of waiting for the arguments to finish streaming
-        (execute_single_tool skips the announcement for these tools).
+        they start instead of waiting for the arguments to finish streaming.
+        Requires an app execution id so the announcement matches the later
+        tool_result; execute_single_tool skips any execution id recorded here,
+        regardless of provider.
         """
         tool_name = tool_call_delta.get("name")
-        tool_execution_id = tool_call_delta.get("execution_id") or tool_call_delta.get("id")
-        if tool_name in self.long_content_tool_calls:
+        tool_execution_id = tool_call_delta.get("execution_id")
+        if tool_name in self.long_content_tool_calls and isinstance(tool_execution_id, str) and tool_execution_id:
+            self._announced_tool_execution_ids.add(tool_execution_id)
             await self.send_chat_message(
                 message_type="tool_call",
                 content=f"Calling {tool_name}",
@@ -3289,6 +3294,7 @@ class BaseAgent(LogMixin):
                 # their trace record at any of those points (the native Tinker
                 # provider does all of it in __aenter__), not at stream().
                 self.background_needs_turn = False
+                self._announced_tool_execution_ids.clear()
                 with llm_call_origin(self._main_loop_origin()):
 
                     def stream_setup() -> Coroutine[Any, Any, AbstractAsyncContextManager[Any]]:

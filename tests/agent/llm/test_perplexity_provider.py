@@ -267,9 +267,9 @@ def test_agent_stream_harness_function_call():
         _ResponsesStream(events), provider_name="perplexity_agent", model="openai/gpt-5.6-sol"
     )
     chunks, message = asyncio.run(_drain(wrapper))
-    starts = [chunk for chunk in chunks if chunk.type == "tool_use_start"]
-    assert starts and starts[0].tool_call_delta["name"] == "read_file"
+    assert [chunk for chunk in chunks if chunk.type == "tool_use_start"] == []
     assert message.stop_reason == "tool_use"
+    assert message.tool_calls[0].name == "read_file"
     assert message.tool_calls[0].input == {"path": "a.py"}
 
 

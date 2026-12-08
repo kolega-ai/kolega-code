@@ -98,7 +98,7 @@ async def test_responses_stream_wrapper_text_tools_and_usage():
                 tool_starts.append(chunk.tool_call_delta)
 
     assert "".join(text_chunks) == "Done."
-    assert tool_starts == [{"id": "call_1", "name": "read_file", "input": ""}]
+    assert tool_starts == []
 
     message = await wrapper.get_final_message()
     assert message.get_text_content() == "Done."
