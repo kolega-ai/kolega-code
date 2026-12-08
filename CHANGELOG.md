@@ -6,6 +6,8 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+## 0.62.0 - 2026-12-08
+
 ### Added
 
 - **`frontend-design` skill.** Design guidance for building interfaces now ships
@@ -36,6 +38,13 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 - The interactive coder prompt no longer carries the always-on frontend
   guidance section (about 4,400 words); the `frontend-design` skill replaces
   it.
+- **OpenRouter catalog.** Refreshed against OpenRouter's live catalog (19 models
+  added, 17 removed; 294 total).
+- **Lower overhead in long sessions and large payloads.** Session journal reads
+  fold only newly appended events instead of re-folding from the start,
+  streamed `eval` cell output accumulates in chunks instead of copying on every
+  write, and Chrome browser-extension payload validation skips per-character
+  Python scans.
 
 ## 0.61.0 - 2026-12-07
 
