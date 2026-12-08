@@ -674,7 +674,19 @@ class TestBrowserTakeScreenshotFilename:
         assert fs.read_bytes("/tmp/my shots/home-1440.png") == large_png
 
     @pytest.mark.asyncio
-    async def test_saves_large_binary_screenshot_through_async_sandbox_filesystem(self, tmp_path, browser_manager):
+    async def test_saves_large_binary_screenshot_through_async_sandbox_filesystem(
+        self, tmp_path, browser_manager, monkeypatch
+    ):
+        # Applying nest_asyncio patches asyncio.run/asyncio.timeout process-wide,
+        # which breaks later async tests in the same worker (Python 3.14 raises
+        # "Timeout should be used inside a task"; 3.12 hangs asyncio.run in a
+        # thread). Refuse the patch so the filesystem takes its loop-isolated
+        # fallback path instead.
+        def refuse_nest_asyncio(*args, **kwargs):
+            raise RuntimeError("simulated uvloop: nest_asyncio unavailable")
+
+        monkeypatch.setattr("kolega_code.sandbox.async_filesystem.nest_asyncio.apply", refuse_nest_asyncio)
+
         large_png = b"\x89PNG\r\n\x1a\n" + (b"\xcd" * 200_000)
         browser_manager.screenshot.return_value = self._payload(large_png)
 
