@@ -13,7 +13,9 @@ from kolega_code.auth.tokens import ChatGPTTokenManager, OAuthTokens
 from kolega_code.config import AgentConfig, CustomEndpointConfig, ModelConfig, ModelProvider
 from kolega_code.events import AgentConnectionManager, AgentEvent
 from kolega_code.hooks import HookOutcome
-from kolega_code.llm.models import ToolCall, ToolDefinition
+from kolega_code.llm.models import Message, ToolCall, ToolDefinition
+from kolega_code.llm.providers.models import TokenCount
+from kolega_code.llm.providers.responses_common import ResponsesStreamWrapper
 from kolega_code.permissions import PermissionDecision, PermissionMode
 from kolega_code.security.secrets import SECRET_PLACEHOLDER
 from kolega_code.tool_subjects import MAX_SUBJECT_LENGTH
@@ -491,6 +493,122 @@ async def test_nested_eval_callback_does_not_replace_parent_subject(
     assert "tool_display" not in events[0].content and "tool_display" not in events[3].content
     assert events[1].content["tool_subject"] == events[2].content["tool_subject"] == "nested.py"
     assert events[1].content["tool_display"] == events[2].content["tool_display"] == {"paths": ["nested.py"]}
+
+
+async def test_non_anthropic_streamed_write_announces_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    model = ModelConfig(provider=ModelProvider.BEDROCK, model="anthropic.claude-sonnet-4-5-20250929-v1:0")
+    bedrock_agent = BaseAgent(
+        project_path=tmp_path,
+        workspace_id="subject-workspace",
+        thread_id="subject-thread",
+        connection_manager=AsyncMock(spec=AgentConnectionManager),
+        config=AgentConfig(
+            bedrock_api_key="fake-fixture-provider",
+            bedrock_region="us-east-1",
+            long_context_config=model,
+            fast_config=model,
+        ),
+    )
+    _install(bedrock_agent, monkeypatch, "write")
+    await bedrock_agent.on_tool_use_start({"name": "write", "id": "provider-0", "execution_id": "execution-0"})
+    await bedrock_agent.execute_single_tool(_call("write", {"path": "bedrock.py", "content": "ok"}))
+    events = _events(bedrock_agent)
+    assert [event.content["message_type"] for event in events] == ["tool_call", "tool_result"]
+    assert [event.content["tool_call_id"] for event in events] == ["execution-0", "execution-0"]
+
+
+async def test_tool_use_start_without_execution_id_defers_to_execute_single_tool(
+    agent: BaseAgent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(agent, monkeypatch, "write")
+    await agent.on_tool_use_start({"name": "write", "id": "call_00_provider", "input": ""})
+    assert _events(agent) == []
+    await agent.execute_single_tool(_call("write", {"path": "deferred.py", "content": "ok"}))
+    events = _events(agent)
+    assert [event.content["message_type"] for event in events] == ["tool_call", "tool_result"]
+    assert [event.content["tool_call_id"] for event in events] == ["execution-0", "execution-0"]
+    assert events[0].content["tool_subject"] == "deferred.py"
+
+
+async def test_responses_stream_write_announces_once_with_matching_result_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FakeResponsesStream:
+        def __init__(self, events: list[Any]) -> None:
+            self._events = events
+
+        def __aiter__(self) -> Any:
+            async def gen() -> Any:
+                for event in self._events:
+                    yield event
+
+            return gen()
+
+    write_events = [
+        SimpleNamespace(
+            type="response.output_item.added",
+            item=SimpleNamespace(type="function_call", id="fc_1", call_id="call_00_write", name="write"),
+        ),
+        SimpleNamespace(
+            type="response.function_call_arguments.delta",
+            item_id="fc_1",
+            delta='{"file_path": "hello.py", "content": "print(1)\\n"}',
+        ),
+        SimpleNamespace(
+            type="response.function_call_arguments.done",
+            item_id="fc_1",
+            arguments='{"file_path": "hello.py", "content": "print(1)\\n"}',
+        ),
+        SimpleNamespace(
+            type="response.completed",
+            response=SimpleNamespace(output=[], usage=None, status="completed", incomplete_details=None),
+        ),
+    ]
+    done_events = [
+        SimpleNamespace(type="response.output_text.delta", delta="Wrote hello.py."),
+        SimpleNamespace(
+            type="response.completed",
+            response=SimpleNamespace(output=[], usage=None, status="completed", incomplete_details=None),
+        ),
+    ]
+    streams = [
+        ResponsesStreamWrapper(_FakeResponsesStream(write_events), provider_name="deepseek", model="deepseek-flash"),
+        ResponsesStreamWrapper(_FakeResponsesStream(done_events), provider_name="deepseek", model="deepseek-flash"),
+    ]
+
+    model = ModelConfig(provider=ModelProvider.DEEPSEEK, model="deepseek-flash")
+    ds_agent = BaseAgent(
+        project_path=tmp_path,
+        workspace_id="subject-workspace",
+        thread_id="subject-thread",
+        connection_manager=AsyncMock(spec=AgentConnectionManager),
+        config=AgentConfig(
+            deepseek_api_key="fake-fixture-provider",
+            long_context_config=model,
+            fast_config=model,
+        ),
+    )
+    handler = _install(ds_agent, monkeypatch, "write")
+    monkeypatch.setattr(ds_agent.tool_collection, "get_tool_list", lambda: [], raising=False)
+    monkeypatch.setattr(ds_agent.llm, "count_tokens", AsyncMock(return_value=TokenCount(input_tokens=10)))
+    monkeypatch.setattr(ds_agent.llm, "stream", AsyncMock(side_effect=streams))
+
+    chunks = [chunk async for chunk in ds_agent.process_message_stream("write hello.py")]
+    assert chunks
+
+    handler.assert_awaited_once_with(file_path="hello.py", content="print(1)\n")
+    tool_events = [
+        event for event in _events(ds_agent) if event.content["message_type"] in {"tool_call", "tool_result"}
+    ]
+    assert [event.content["message_type"] for event in tool_events] == ["tool_call", "tool_result"]
+    call_id = tool_events[0].content["tool_call_id"]
+    result_id = tool_events[1].content["tool_call_id"]
+    assert call_id == result_id
+    assert call_id.startswith("tool_exec_")
+    assert call_id != "call_00_write"
+    assert tool_events[0].content["tool_subject"] == "hello.py"
+    assert tool_events[1].content["tool_subject"] == "hello.py"
+    assert any(isinstance(msg, Message) and msg.get_text_content() == "Wrote hello.py." for msg in ds_agent.history)
 
 
 async def test_subagent_metadata_survives_subject_emission(agent: BaseAgent, monkeypatch: pytest.MonkeyPatch) -> None:

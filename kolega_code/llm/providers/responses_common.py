@@ -472,9 +472,10 @@ class ResponsesStreamWrapper:
     """Adapts the Responses streaming events to the MessageChunk contract.
 
     Mirrors :class:`OpenAIStreamWrapper`: yields ``text``/``thinking`` chunks for
-    live display and releases ``tool_use_start`` chunks only after a terminal
-    lifecycle event validates the function calls, then builds the authoritative
-    final Message from that response.
+    live display, then builds the authoritative final Message from the response.
+    Function calls emit no ``tool_use_start``: the stream cannot vouch for a call
+    until its terminal lifecycle event, and announcing one later from the complete
+    call gives the transcript the real inputs instead of an empty placeholder.
     """
 
     def __init__(
@@ -518,9 +519,6 @@ class ResponsesStreamWrapper:
         self._final_response: Any = None
         self._function_calls: Dict[str, Dict[str, Any]] = {}
         self._tool_execution_ids = ToolExecutionIdRegistry()
-        self._started_calls: set[str] = set()
-        self._deferred_tool_starts: List[MessageChunk] = []
-        self._ready_chunks: List[MessageChunk] = []
         self._tool_calls_validated = False
         self._observed_usage: dict[str, Any] = {}
         self._usage_complete = False
@@ -549,8 +547,6 @@ class ResponsesStreamWrapper:
     async def __anext__(self) -> MessageChunk:
         if self._closed:
             raise StopAsyncIteration
-        if self._ready_chunks:
-            return self._ready_chunks.pop(0)
         iterator = self._iterator
         if iterator is None:
             iterator = self._stream.__aiter__()
@@ -752,14 +748,6 @@ class ResponsesStreamWrapper:
                         "input_kind": "freeform" if item_kind == "custom_tool_call" else "json",
                     },
                 )
-                if item_id not in self._started_calls:
-                    self._started_calls.add(item_id)
-                    self._deferred_tool_starts.append(
-                        MessageChunk(
-                            type="tool_use_start",
-                            tool_call_delta={"id": call_id, "name": name, "input": ""},
-                        )
-                    )
         elif event_type in ("response.function_call_arguments.delta", "response.custom_tool_call_input.delta"):
             call_id = getattr(event, "item_id", None) or getattr(event, "call_id", "")
             record = self._function_calls.setdefault(
@@ -869,12 +857,6 @@ class ResponsesStreamWrapper:
                 and self._final_response is not None
                 and getattr(self._final_response, "status", None) != "incomplete"
             )
-            if self._tool_calls_validated and self._deferred_tool_starts:
-                self._ready_chunks.extend(self._deferred_tool_starts)
-                self._deferred_tool_starts.clear()
-                self._ready_chunks.append(terminal_chunk)
-                return self._ready_chunks.pop(0)
-            self._deferred_tool_starts.clear()
             return terminal_chunk
         elif event_type in ("response.failed", "error"):
             message = getattr(event, "message", None) or "Responses stream failed."
