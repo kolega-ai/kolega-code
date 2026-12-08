@@ -1,5 +1,8 @@
-The CLI provides Agent Skills discovered from the project and user skill directories.
-Activate with the `skill` tool before applying a skill's workflow; users can also invoke skills with `/skill-name`.
+These Agent Skills are available. Activate one with the `skill` tool before applying its workflow{% if slash_commands %}; users can also invoke skills with `/skill-name`{% endif %}.
+{% if "frontend-design" in skill_names %}
+
+**Required:** before you build, design or restyle any user interface (a page, screen, component, or how one looks), activate the `frontend-design` skill and follow it.
+{% endif %}
 
 Available skills:
 

@@ -501,6 +501,7 @@ class ToolCollection(LogMixin):
         from .tool_backend.agent_tool import AgentTool
         from .tool_backend.browser_tool import BrowserTool
         from .tool_backend.build_tool import BuildTool
+        from .tool_backend.image_generation_tool import ImageGenerationTool
         from .tool_backend.edit_tool import EditTool
         from .tool_backend.eval_tool import EvalTool
         from .tool_backend.lsp_tool import LspEditTool, LspTool
@@ -678,6 +679,16 @@ class ToolCollection(LogMixin):
             terminal_manager=self.terminal_manager,
         )
 
+        self.image_generation_tool = ImageGenerationTool(
+            self.project_path,
+            self.workspace_id,
+            self.thread_id,
+            self.connection_manager,
+            self.config,
+            self.caller,
+            self.filesystem,
+        )
+
         # LSP tool
         self.lsp_tool = LspTool(
             self.project_path,
@@ -831,6 +842,20 @@ class ToolCollection(LogMixin):
     async def build_frontend(self) -> str:
         """Build the frontend defined by the project manifest."""
         return await self.build_tool.build_frontend()
+
+    async def generate_image(
+        self,
+        prompt: str,
+        path: str,
+        aspect_ratio: str = "3:2",
+        quality: str = "medium",
+        background: str = "opaque",
+        reference_images: Optional[List[str]] = None,
+    ) -> List[Any]:
+        """Make a picture with an image model and save it into the project."""
+        return await self.image_generation_tool.generate_image(
+            prompt, path, aspect_ratio, quality, background, reference_images
+        )
 
     # Agent dispatch (available when a dispatch-enabled tool group is active)
     async def dispatch_agent(
@@ -1445,6 +1470,14 @@ class ToolCollection(LogMixin):
             if getattr(self.caller, "sub_agent", False):
                 return False
             return bool(getattr(self.caller, "gigacode_enabled", False))
+
+        # Key gate: generate_image needs an OpenAI key. Hosted modes only, like the build tools: the
+        # coder and general agents exclude it in CLI and ask modes.
+        # A real string only, so Mock configs in tests leave it out.
+        if method_name == "generate_image":
+            openai_api_key = getattr(self.config, "openai_api_key", None)
+            if not (isinstance(openai_api_key, str) and openai_api_key.strip()):
+                return False
 
         # Vision gate: read_image is only surfaced to vision-capable models.
         if method_name == "read_image":

@@ -339,10 +339,17 @@ def test_init_agents_prompt_renders_arguments() -> None:
 def test_skill_catalog_prompt_renders_catalog() -> None:
     rendered = prompts.build_skill_catalog_prompt("- `demo-skill`: Use demo workflow")
 
-    assert "Agent Skills discovered" in rendered
-    assert "Activate with the `skill` tool before applying a skill's workflow" in rendered
+    assert "These Agent Skills are available" in rendered
+    assert "Activate one with the `skill` tool before applying its workflow" in rendered
     assert "`/skill-name`" in rendered
     assert "- `demo-skill`: Use demo workflow" in rendered
+    assert "frontend-design" not in rendered
+
+    hosted = prompts.build_skill_catalog_prompt(
+        "- `frontend-design`: Use for UI", skill_names=["frontend-design"], slash_commands=False
+    )
+    assert "`/skill-name`" not in hosted
+    assert "**Required:** before you build, design or restyle any user interface" in hosted
 
 
 def _render_planning_prompt() -> str:

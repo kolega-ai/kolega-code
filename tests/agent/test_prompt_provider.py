@@ -59,6 +59,18 @@ class TestPromptProvider:
         assert "## Context Updates" in prompt
         assert len(prompt) > 0
 
+    def test_coder_prompt_leaves_frontend_design_to_the_skill(self, prompt_provider, prompt_context):
+        """Frontend design guidance lives in the frontend-design skill, loaded on demand; the coder
+        prompt carries neither it nor the old "bold aesthetic" text."""
+        prompt = prompt_provider.get_system_prompt(
+            agent_type=AgentType.CODER, mode=AgentMode.CLI, context=prompt_context
+        )
+
+        assert "Frontend Design Guidance" not in prompt
+        assert "Dealt Hands" not in prompt
+        for retired in ("BOLD aesthetic", "maximalist chaos", "grain overlays", "custom cursors"):
+            assert retired not in prompt
+
     def test_coder_cli_and_ask_modes_share_the_action_and_verification_sections(self, prompt_provider, prompt_context):
         """Both coder prompts render from the shared base: the act/verify/finish
         guidance and the thinking-only-stop invariant must appear in each mode."""

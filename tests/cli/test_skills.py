@@ -330,3 +330,109 @@ def test_activated_skill_names_scans_text_and_tool_results() -> None:
     ]
 
     assert activated_skill_names(history) == {"one", "two", "three"}
+
+
+# --- Skills for hosts, files on other filesystems, and the frontend-design rule ---
+
+
+class RecordingFileSystem:
+    """A stand-in for a host's sandbox filesystem: not this machine's disk."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+
+    def write_bytes(self, path: str, content: bytes) -> None:
+        self.files[path] = content
+
+
+def _skill_with_script(root: Path, name: str = "frontend-design") -> Path:
+    skill_dir = write_skill(root, name, "Use before building any user interface.")
+    (skill_dir / "scripts").mkdir()
+    (skill_dir / "scripts" / "roll.py").write_text("print('hands')\n", encoding="utf-8")
+    return skill_dir
+
+
+@pytest.mark.asyncio
+async def test_skill_files_are_copied_outside_the_project_on_a_remote_filesystem(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from kolega_code.cli.skills import REMOTE_SKILLS_ROOT
+
+    _skill_with_script(tmp_path / "skills")
+    catalog = discover_skills(tmp_path / "project", user_home=tmp_path / "home", bundled_root=tmp_path / "skills")
+    extension = build_skill_tool_extension(catalog, lambda: [])
+    assert extension is not None
+    filesystem = RecordingFileSystem()
+    agent = SimpleNamespace(history=[], filesystem=filesystem)
+    skill = extension.agent_tool_factories["skill"](agent)
+
+    content = await skill("frontend-design")
+
+    copied = f"{REMOTE_SKILLS_ROOT}/frontend-design/scripts/roll.py"
+    assert filesystem.files == {copied: b"print('hands')\n"}
+    assert f"Skill directory: {REMOTE_SKILLS_ROOT}/frontend-design\n" in content
+    assert not any(path.endswith("SKILL.md") for path in filesystem.files)
+
+    # A second activation (say, after the sandbox restarted) copies the files again.
+    filesystem.files.clear()
+    agent.history = [Message(role="user", content=[TextBlock(text=content)])]
+    again = await skill("frontend-design")
+    assert "already active" in again and f"{REMOTE_SKILLS_ROOT}/frontend-design" in again
+    assert copied in filesystem.files
+
+
+@pytest.mark.asyncio
+async def test_skill_files_stay_in_place_on_the_local_disk(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from kolega_code.services.file_system import LocalFileSystem
+
+    skill_dir = _skill_with_script(tmp_path / "skills")
+    catalog = discover_skills(tmp_path / "project", user_home=tmp_path / "home", bundled_root=tmp_path / "skills")
+    extension = build_skill_tool_extension(catalog, lambda: [])
+    assert extension is not None
+    agent = SimpleNamespace(history=[], filesystem=LocalFileSystem(tmp_path / "project"))
+
+    content = await extension.agent_tool_factories["skill"](agent)("frontend-design")
+
+    assert f"Skill directory: {skill_dir.resolve()}\n" in content
+    assert not (tmp_path / "project" / ".kolega").exists()
+
+
+def test_frontend_design_rule_appears_only_when_the_skill_is_available(tmp_path: Path) -> None:
+    _skill_with_script(tmp_path / "with")
+    write_skill(tmp_path / "without", "other-skill")
+
+    with_skill = discover_skills(tmp_path / "p", user_home=tmp_path / "h", bundled_root=tmp_path / "with")
+    without_skill = discover_skills(tmp_path / "p", user_home=tmp_path / "h", bundled_root=tmp_path / "without")
+
+    rule = "activate the `frontend-design` skill and follow it"
+    assert rule in with_skill.prompt_catalog()
+    assert rule not in without_skill.prompt_catalog()
+
+
+def test_skill_extensions_for_hosts_cover_every_mode_and_filter_by_name(tmp_path: Path) -> None:
+    from kolega_code import skill_extensions
+
+    _skill_with_script(tmp_path / "skills")
+    write_skill(tmp_path / "skills", "docx")
+
+    prompts, tools = skill_extensions(["frontend-design"], roots=[tmp_path / "skills"])
+
+    assert len(prompts) == 1 and len(tools) == 1
+    assert prompts[0].modes is None
+    assert "`frontend-design`" in prompts[0].markdown
+    assert "`docx`" not in prompts[0].markdown
+    assert "/skill-name" not in prompts[0].markdown  # hosts have no slash commands
+    assert skill_extensions(["missing"], roots=[tmp_path / "skills"]) == ([], [])
+
+
+def test_cli_skill_prompt_keeps_cli_and_ask_modes(tmp_path: Path) -> None:
+    from kolega_code.agent.prompt_provider import AgentMode
+
+    write_skill(tmp_path / "skills", "demo")
+    catalog = discover_skills(tmp_path / "p", user_home=tmp_path / "h", bundled_root=tmp_path / "skills")
+    extension = build_skill_prompt_extension(catalog)
+    assert extension is not None
+    assert extension.modes == [AgentMode.CLI, AgentMode.ASK]
+    assert "/skill-name" in extension.markdown

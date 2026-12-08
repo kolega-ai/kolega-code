@@ -335,6 +335,7 @@ def test_cli_coder_agent_does_not_expose_manifest_build_tools(project_path, mock
 
     assert "build_backend" not in tool_names
     assert "build_frontend" not in tool_names
+    assert "generate_image" not in tool_names
 
 
 def test_non_cli_coder_agent_keeps_manifest_build_tools(project_path, mock_connection_manager, agent_config):
@@ -353,6 +354,26 @@ def test_non_cli_coder_agent_keeps_manifest_build_tools(project_path, mock_conne
 
     assert "build_backend" in tool_names
     assert "build_frontend" in tool_names
+    assert "generate_image" in tool_names
+
+
+def test_hosted_coder_agent_needs_an_openai_key_for_generate_image(project_path, mock_connection_manager, agent_config):
+    """generate_image is hosted-only like the build tools, and hidden without an OpenAI key."""
+    agent_config.openai_api_key = None
+    agent = CoderAgent(
+        project_path=project_path,
+        workspace_id="test_workspace",
+        thread_id=str(uuid.uuid4()),
+        connection_manager=mock_connection_manager,
+        config=agent_config,
+        agent_mode=AgentMode.CODE,
+        prompt_provider=hosted_prompt_provider(project_path),
+    )
+
+    tool_names = {tool.name for tool in agent.tool_collection.get_tool_list()}
+
+    assert "build_frontend" in tool_names
+    assert "generate_image" not in tool_names
 
 
 def test_coder_agent_dispatches_general_but_not_coding_agents(project_path, mock_connection_manager, agent_config):
