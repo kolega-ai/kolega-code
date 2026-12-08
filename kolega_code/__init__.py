@@ -70,6 +70,7 @@ from .agent.prompt_provider import (
 # Tools
 from .agent.tool_backend.base_tool import BaseTool
 from .agent.tools import ToolCollection, ToolCollectionConfig, ToolExtension
+from .cli.skills import skill_extensions
 from .tools import Tool, ToolError, ToolPolicy, ToolRegistry
 
 # Host environment services
@@ -152,6 +153,7 @@ __all__ = [
     "ToolCollection",
     "ToolCollectionConfig",
     "ToolExtension",
+    "skill_extensions",
     "Tool",
     "ToolError",
     "ToolPolicy",

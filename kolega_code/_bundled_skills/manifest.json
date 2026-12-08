@@ -61,6 +61,14 @@
       "sha256": "1cb265f9b129032a09586132a4bfb4924bbd0aefa6dfa6c641576e1e159b3ece"
     },
     {
+      "path": "skills/frontend-design/SKILL.md",
+      "sha256": "78102b636bb860341bed6854762c7e4a8835f01906dbf7bf2e0d0c76f42fcae0"
+    },
+    {
+      "path": "skills/frontend-design/scripts/roll.py",
+      "sha256": "517caa0978d90b17731142be949b7b28e10bea896f910479a50d1a17995759a4"
+    },
+    {
       "path": "skills/humanizer/LICENSE",
       "sha256": "4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96"
     },
@@ -209,6 +217,7 @@
   "skills": [
     "deep-research",
     "docx",
+    "frontend-design",
     "humanizer",
     "pdf",
     "pptx",
@@ -217,8 +226,8 @@
     "xlsx"
   ],
   "source": {
-    "commit": "0d8188f00af97c4f98c58dc2ebe090099481e216",
+    "commit": "166506a8af52ecb31dba9219fcd0906cef993dc8",
     "repository": "https://github.com/kolega-ai/kolega-skills",
-    "tag": "v0.3.3"
+    "tag": "v0.4.0"
   }
 }

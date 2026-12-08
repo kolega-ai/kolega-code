@@ -30,6 +30,7 @@ from kolega_code.llm.models import ToolDefinition
 
 from .tool_backend.browser_tool import BROWSER_TOOL_SCHEMAS
 from .tool_backend.codex_patch import CODEX_APPLY_PATCH_GRAMMAR
+from .tool_backend.image_generation_tool import IMAGE_GENERATION_INPUT_SCHEMA
 from .tool_backend.workflow_tool import RUN_WORKFLOW_INPUT_SCHEMA
 
 TOOL_DESCRIPTION_DIR = Path(__file__).resolve().parent / "prompt_templates" / "tools"
@@ -472,6 +473,7 @@ BUILTIN_TOOL_SPECS: dict[str, BuiltinToolSpec] = {
     "browser_wait_for": BuiltinToolSpec(input_schema=BROWSER_TOOL_SCHEMAS["browser_wait_for"]),
     "build_backend": BuiltinToolSpec(input_schema={"type": "object", "properties": {}, "required": []}),
     "build_frontend": BuiltinToolSpec(input_schema={"type": "object", "properties": {}, "required": []}),
+    "generate_image": BuiltinToolSpec(input_schema=IMAGE_GENERATION_INPUT_SCHEMA),
     "claude_edit": BuiltinToolSpec(
         input_schema={
             "type": "object",

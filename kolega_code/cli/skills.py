@@ -1,4 +1,4 @@
-"""Agent Skills discovery and activation helpers for the CLI."""
+"""Agent Skills discovery and activation helpers for the CLI and for hosts."""
 
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ SKILL_SCOPE_PRECEDENCE = {
     "project": 2,
 }
 MAX_RESOURCE_FILES = 100
+# Where a skill's files are copied when the agent works on a filesystem other than this machine's
+# disk (a host's sandbox). It sits outside the project so the files are never committed or deployed.
+REMOTE_SKILLS_ROOT = "/tmp/kolega-skills"
 DEFAULT_SKILL_METADATA_CHAR_BUDGET = 8_000
 MAX_SKILL_METADATA_CHAR_BUDGET = 48_000
 SKILL_METADATA_CONTEXT_WINDOW_PERCENT = 2
@@ -131,15 +134,32 @@ class SkillCatalog:
         *,
         context_window_tokens: Optional[int] = None,
         budget: Optional[SkillCatalogBudget] = None,
+        slash_commands: bool = True,
     ) -> str:
         effective_budget = budget or SkillCatalogBudget.for_context_window(context_window_tokens)
-        return build_skill_catalog_prompt(self.render_prompt_catalog(effective_budget).markdown)
+        return build_skill_catalog_prompt(
+            self.render_prompt_catalog(effective_budget).markdown,
+            skill_names=list(self.skills),
+            slash_commands=slash_commands,
+        )
 
-    def activation_content(self, name: str, *, active_names: Optional[set[str]] = None) -> str:
+    def activation_content(
+        self,
+        name: str,
+        *,
+        active_names: Optional[set[str]] = None,
+        skill_dir: Optional[str] = None,
+    ) -> str:
+        """The activation message for a skill.
+
+        ``skill_dir`` overrides the directory the agent is told to find the skill's files in, for
+        hosts whose agent works on a copy of them (see ``copy_skill_files``).
+        """
         record = self._require_skill(name)
         active_names = active_names or set()
         if record.name in active_names:
-            return f"Skill `{record.name}` is already active in this conversation. Continue using its instructions."
+            already = f"Skill `{record.name}` is already active in this conversation. Continue using its instructions."
+            return f"{already} Its files are in {skill_dir}." if skill_dir else already
 
         _metadata, body = _parse_skill_file(record.skill_file)
         resources, truncated = self.resource_paths(record.name)
@@ -151,7 +171,7 @@ class SkillCatalog:
         return (
             f'<skill_content name="{record.name}">\n'
             f"{body}\n\n"
-            f"Skill directory: {record.skill_dir}\n"
+            f"Skill directory: {skill_dir or record.skill_dir}\n"
             "Relative paths in this skill are relative to the skill directory.\n"
             "<skill_resources>\n"
             f"{resource_listing}\n"
@@ -401,20 +421,28 @@ def context_window_tokens_for_skill_budget(config: object, agent_name: Optional[
     return context_length if context_length > 0 else None
 
 
+CLI_SKILL_MODES: list[AgentMode | str] = [AgentMode.CLI, AgentMode.ASK]
+
+
 def build_skill_prompt_extension(
     catalog: SkillCatalog,
     *,
     context_window_tokens: Optional[int] = None,
+    modes: Optional[list[AgentMode | str]] = CLI_SKILL_MODES,
+    slash_commands: bool = True,
 ) -> Optional[PromptExtension]:
+    """The skill catalog as a prompt section.
+
+    By default only the interactive TUI (CLI) and the non-interactive `ask` command (ASK) get it;
+    hosts that wire skills themselves pass ``modes=None`` for every mode.
+    """
     if not catalog.has_skills():
         return None
     return PromptExtension(
         id="cli-agent-skills",
         title="Agent Skills",
-        markdown=catalog.prompt_catalog(context_window_tokens=context_window_tokens),
-        # Both the interactive TUI (CLI) and the non-interactive `ask` command (ASK)
-        # get skills; only the hosted code/vibe/fix modes are excluded.
-        modes=[AgentMode.CLI, AgentMode.ASK],
+        markdown=catalog.prompt_catalog(context_window_tokens=context_window_tokens, slash_commands=slash_commands),
+        modes=modes,
     )
 
 
@@ -425,19 +453,36 @@ def build_skill_tool_extension(
     if not catalog.has_skills():
         return None
 
-    def make_skill(provider: Callable[[], Iterable[Message]]) -> Callable[..., Any]:
+    def make_skill(
+        provider: Callable[[], Iterable[Message]],
+        filesystem_provider: Callable[[], Any] = lambda: None,
+    ) -> Callable[..., Any]:
         async def skill(name: str) -> str:
             try:
-                return catalog.activation_content(name, active_names=activated_skill_names(provider()))
+                record = catalog._require_skill(name)
+                filesystem = filesystem_provider()
+                skill_dir = None
+                if filesystem is not None and not _is_local_filesystem(filesystem):
+                    # The agent's shell and file tools work on that filesystem, which cannot see
+                    # this machine's copy of the skill. Copy it on every activation, so a restarted
+                    # sandbox gets the files back.
+                    skill_dir = copy_skill_files(catalog, record.name, filesystem)
+                return catalog.activation_content(
+                    name, active_names=activated_skill_names(provider()), skill_dir=skill_dir
+                )
             except ValueError as exc:
                 raise ToolError(str(exc)) from None
+            except OSError as exc:
+                raise ToolError(f"Could not copy the files of skill `{name}` into the workspace: {exc}") from None
 
         return skill
 
     return ToolExtension(
         name="cli-agent-skills",
         tools={"skill": make_skill(history_provider)},
-        agent_tool_factories={"skill": lambda agent: make_skill(lambda: agent.history)},
+        agent_tool_factories={
+            "skill": lambda agent: make_skill(lambda: agent.history, lambda: getattr(agent, "filesystem", None))
+        },
         tool_descriptions={"skill": tool_description_asset("skill")},
         tool_schemas={
             "skill": {
@@ -456,6 +501,72 @@ def build_skill_tool_extension(
             "cli_skill_tools": ["skill"],
         },
     )
+
+
+def _is_local_filesystem(filesystem: Any) -> bool:
+    from kolega_code.services.file_system import LocalFileSystem
+
+    return isinstance(filesystem, LocalFileSystem)
+
+
+def copy_skill_files(catalog: SkillCatalog, name: str, filesystem: Any) -> str:
+    """Copy a skill's files (everything but SKILL.md) onto ``filesystem``; return their directory there.
+
+    Used when the agent works on a filesystem other than this machine's disk, such as a host's
+    sandbox: the skill's scripts must sit where the agent's shell runs. The copy goes outside the
+    project, under ``REMOTE_SKILLS_ROOT``, so it is never committed or deployed with the project.
+    """
+    record = catalog._require_skill(name)
+    target = f"{REMOTE_SKILLS_ROOT}/{record.name}"
+    resources, _truncated = catalog.resource_paths(record.name)
+    for relative in resources:
+        filesystem.write_bytes(f"{target}/{relative}", (record.skill_dir / relative).read_bytes())
+    return target
+
+
+def discover_skill_roots(
+    roots: Sequence[Path | str],
+    *,
+    names: Optional[Sequence[str]] = None,
+    scope: str = "bundled",
+) -> SkillCatalog:
+    """A catalog of the skills found directly under ``roots``, optionally limited to ``names``.
+
+    Earlier roots win when two hold a skill of the same name. Names that are not found are left
+    out; check ``catalog.get(name)`` when a skill is required.
+    """
+    catalog = SkillCatalog()
+    wanted = set(names) if names is not None else None
+    for root in roots:
+        for skill_file in _iter_skill_files(Path(root)):
+            record, diagnostics = _load_skill(skill_file, scope)
+            catalog.diagnostics.extend(diagnostics)
+            if record is None or (wanted is not None and record.name not in wanted):
+                continue
+            catalog.skills.setdefault(record.name, record)
+    catalog.skills = dict(sorted(catalog.skills.items()))
+    return catalog
+
+
+def skill_extensions(
+    names: Optional[Sequence[str]] = None,
+    *,
+    roots: Optional[Sequence[Path | str]] = None,
+    context_window_tokens: Optional[int] = None,
+) -> tuple[list[PromptExtension], list[ToolExtension]]:
+    """Agent Skills for a host that builds its own agents (for example a hosted service).
+
+    Returns the skill catalog prompt section (for every mode) and the ``skill`` tool for the
+    bundled skills, or for the skills under ``roots`` when given, limited to ``names`` when given.
+    When an agent works on a filesystem other than this machine's disk, activating a skill copies
+    its files there (see ``copy_skill_files``). Both lists are empty when no skill is found.
+    """
+    catalog = discover_skill_roots(roots if roots is not None else [BUNDLED_SKILLS_DIR], names=names)
+    prompt = build_skill_prompt_extension(
+        catalog, context_window_tokens=context_window_tokens, modes=None, slash_commands=False
+    )
+    tool = build_skill_tool_extension(catalog, lambda: [])
+    return ([prompt] if prompt else []), ([tool] if tool else [])
 
 
 def activated_skill_names(history: Iterable[Message]) -> set[str]:

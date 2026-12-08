@@ -184,5 +184,10 @@ def build_init_agents_prompt(arguments: str) -> str:
     return render_prompt_template("user_tasks/cli/init_agents.md.j2", arguments=arguments.strip())
 
 
-def build_skill_catalog_prompt(catalog: str) -> str:
-    return render_prompt_template("extensions/skills/catalog.md.j2", catalog=catalog)
+def build_skill_catalog_prompt(catalog: str, *, skill_names: Sequence[str] = (), slash_commands: bool = True) -> str:
+    return render_prompt_template(
+        "extensions/skills/catalog.md.j2",
+        catalog=catalog,
+        skill_names=list(skill_names),
+        slash_commands=slash_commands,
+    )

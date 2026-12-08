@@ -6,6 +6,37 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+### Added
+
+- **`frontend-design` skill.** Design guidance for building interfaces now ships
+  as a bundled Agent Skill (kolega-skills v0.4.0) that the coder loads before
+  any UI work: a rolled visual direction (`scripts/roll.py` deals the colour
+  strategy, hue, type class, hero and more, so builds stop converging on one
+  look), OKLCH colour recipes, type, composition, pictures, plain copy, a
+  fresh-eyes design review and a `DESIGN.md` record. When the skill is in the
+  catalog, the catalog prompt requires activating it before building or
+  restyling a user interface.
+- **`generate_image` (hosted modes).** Makes pictures with OpenAI's GPT Image
+  models and saves them into the project: transparent backgrounds, low, medium
+  and high quality, reference images for a consistent set, and a preview for
+  models that can see. Like `build_frontend`, the CLI and `ask` modes exclude
+  it, and it appears only when an OpenAI key is configured. Each picture is
+  reported to the host's usage recorder as a `kind: "image"` record with its
+  estimated cost.
+- **`skill_extensions()` for hosts.** Hosts that build their own agents can
+  offer bundled skills, or skills from given folders, limited by name, with the
+  catalog prompt in every mode.
+
+### Changed
+
+- **Skills in sandboxes.** When an agent works on a filesystem other than the
+  local disk, activating a skill copies its files to `/tmp/kolega-skills/<name>`
+  so its scripts run where the agent's shell does; the copy is outside the
+  project and is never committed.
+- The interactive coder prompt no longer carries the always-on frontend
+  guidance section (about 4,400 words); the `frontend-design` skill replaces
+  it.
+
 ## 0.61.0 - 2026-12-07
 
 ### Added
