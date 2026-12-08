@@ -1,11 +1,15 @@
+import base64
 import uuid
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
 from kolega_code.agent.tool_backend.browser_tool import BROWSER_TOOL_SCHEMAS, BrowserTool
+from kolega_code.agent.tools import ToolCollection, ToolCollectionConfig
 from kolega_code.config import AgentConfig
-from kolega_code.llm.models import ToolDefinition
+from kolega_code.llm.models import ImageBlock, TextBlock, ToolDefinition
+from kolega_code.sandbox.async_filesystem import AsyncSandboxFileSystem
+from kolega_code.sandbox.filesystem import SandboxFileSystem
 from kolega_code.services.file_system import LocalFileSystem
 
 
@@ -13,6 +17,7 @@ from kolega_code.services.file_system import LocalFileSystem
 def browser_manager():
     manager = MagicMock()
     manager.session_id = None
+    manager.supported_tools = None
     manager.navigate = AsyncMock(
         return_value={
             "session_id": "session-1",
@@ -523,3 +528,254 @@ class TestPaddedArgumentsAreTreatedAsOmissions:
 
         browser_manager.screenshot.assert_awaited_once_with(target=None, image_type="png", full_page=False, scale="css")
         browser_manager.click.assert_awaited_once_with("e2", double_click=False, button="left", modifiers=None)
+
+
+class TestBrowserTakeScreenshotFilename:
+    @staticmethod
+    def _payload(raw: bytes = b"\x89PNG\r\n\x1a\nfake-png-bytes", media_type: str = "image/png") -> dict[str, str]:
+        return {
+            "url": "https://example.com",
+            "title": "Example",
+            "image": base64.b64encode(raw).decode("ascii"),
+            "media_type": media_type,
+        }
+
+    def test_schema_declares_filename_and_recommends_outside_project_path(self):
+        props = BROWSER_TOOL_SCHEMAS["browser_take_screenshot"]["properties"]
+        assert "filename" in props
+        assert "/tmp/" in props["filename"]["description"]
+
+    @pytest.mark.asyncio
+    async def test_saves_relative_and_absolute_paths_locally_and_returns_image(self, tmp_path, browser_manager):
+        project = tmp_path / "project"
+        project.mkdir()
+        outside = tmp_path / "outside" / "shots" / "home-1440.png"
+        png_bytes = b"\x89PNG\r\n\x1a\nlocal-screenshot"
+        browser_manager.screenshot.return_value = self._payload(png_bytes)
+
+        caller = MagicMock()
+        caller.agent_name = "browser-agent"
+        caller.scratchpad_dir = None
+        collection = ToolCollection(
+            project_path=project,
+            workspace_id="workspace",
+            thread_id=str(uuid.uuid4()),
+            connection_manager=AsyncMock(),
+            config=MagicMock(spec=AgentConfig),
+            caller=caller,
+            tool_config=ToolCollectionConfig(browser_only=True),
+            filesystem=LocalFileSystem(root_path=project),
+            browser_manager=browser_manager,
+        )
+
+        # Without filename: image only.
+        plain = await collection.call("browser_take_screenshot")
+        assert len(plain) == 1
+        assert isinstance(plain[0], ImageBlock)
+
+        # Project-relative path creates nested directories and returns Saved to + image.
+        rel_blocks = await collection.call("browser_take_screenshot", filename="review/nested/home.png")
+        assert [type(b) for b in rel_blocks] == [TextBlock, ImageBlock]
+        assert isinstance(rel_blocks[0], TextBlock)
+        assert rel_blocks[0].text == "Saved to review/nested/home.png"
+        assert (project / "review" / "nested" / "home.png").read_bytes() == png_bytes
+
+        # Absolute path outside the project works too.
+        abs_blocks = await collection.call("browser_take_screenshot", filename=str(outside))
+        assert [type(b) for b in abs_blocks] == [TextBlock, ImageBlock]
+        assert isinstance(abs_blocks[0], TextBlock)
+        assert abs_blocks[0].text == f"Saved to {outside}"
+        assert outside.read_bytes() == png_bytes
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("filename", "image_type"),
+        [
+            ("shot.jpg", "png"),
+            ("shot.jpeg", "png"),
+            ("shot.png", "jpeg"),
+            ("shot.webp", "png"),
+            ("shot", "png"),
+            ("/tmp/screenshots/", "png"),
+        ],
+    )
+    async def test_rejects_mismatched_extension_before_capturing(
+        self, browser_tool, browser_manager, filename, image_type
+    ):
+        with pytest.raises(ValueError, match="does not match image_type"):
+            await browser_tool.browser_take_screenshot(image_type=image_type, filename=filename)
+        browser_manager.screenshot.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("filename", "image_type", "media_type"),
+        [
+            ("shot.PNG", "png", "image/png"),
+            ("shot.jpg", "jpeg", "image/jpeg"),
+            ("shot.JPEG", "jpeg", "image/jpeg"),
+        ],
+    )
+    async def test_accepts_matching_extensions_case_insensitively(
+        self, browser_tool, browser_manager, tmp_path, filename, image_type, media_type
+    ):
+        raw = b"image-bytes"
+        browser_manager.screenshot.return_value = self._payload(raw, media_type=media_type)
+        result = await browser_tool.browser_take_screenshot(image_type=image_type, filename=filename)
+        assert result["saved_to"] == filename
+        assert (tmp_path / filename).read_bytes() == raw
+
+    @pytest.mark.asyncio
+    async def test_rejects_existing_directory_as_filename(self, browser_tool, browser_manager, tmp_path):
+        dir_path = tmp_path / "existing.png"
+        dir_path.mkdir()
+        browser_manager.screenshot.return_value = self._payload()
+        with pytest.raises(ValueError, match="directory"):
+            await browser_tool.browser_take_screenshot(filename="existing.png")
+
+    @pytest.mark.asyncio
+    async def test_saves_large_binary_screenshot_through_sync_sandbox_filesystem(self, tmp_path, browser_manager):
+        large_png = b"\x89PNG\r\n\x1a\n" + (b"\xab" * 200_000)
+        browser_manager.screenshot.return_value = self._payload(large_png)
+
+        written: dict[str, bytes] = {}
+        commands: list[str] = []
+        sandbox = Mock()
+
+        def run(command: str) -> Mock:
+            commands.append(command)
+            res = Mock()
+            res.exit_code = 1 if command.startswith("test -") else 0
+            res.stdout = ""
+            res.stderr = ""
+            return res
+
+        sandbox.commands.run.side_effect = run
+        sandbox.files.write.side_effect = lambda path, data: written.__setitem__(path, data)
+        sandbox.files.read.side_effect = lambda path, format="text": bytearray(written[path])
+
+        fs = SandboxFileSystem(sandbox, "/home/user/workspace")
+        tool = BrowserTool(
+            project_path=tmp_path,
+            workspace_id="workspace",
+            thread_id=str(uuid.uuid4()),
+            connection_manager=AsyncMock(),
+            config=MagicMock(spec=AgentConfig),
+            caller=MagicMock(agent_name="browser-agent"),
+            filesystem=fs,
+            browser_manager=browser_manager,
+        )
+
+        result = await tool.browser_take_screenshot(filename="/tmp/my shots/home-1440.png")
+
+        assert result["saved_to"] == "/tmp/my shots/home-1440.png"
+        assert written["/tmp/my shots/home-1440.png"] == large_png
+        assert not any("base64" in cmd for cmd in commands)
+        assert any("mkdir -p '/tmp/my shots'" in cmd for cmd in commands)
+        assert fs.read_bytes("/tmp/my shots/home-1440.png") == large_png
+
+    @pytest.mark.asyncio
+    async def test_saves_large_binary_screenshot_through_async_sandbox_filesystem(self, tmp_path, browser_manager):
+        large_png = b"\x89PNG\r\n\x1a\n" + (b"\xcd" * 200_000)
+        browser_manager.screenshot.return_value = self._payload(large_png)
+
+        written: dict[str, bytes] = {}
+        commands: list[str] = []
+        sandbox = Mock()
+
+        async def run(command: str) -> Mock:
+            commands.append(command)
+            res = Mock()
+            res.exit_code = 1 if command.startswith("test -") else 0
+            res.stdout = ""
+            res.stderr = ""
+            return res
+
+        async def write(path: str, data: bytes) -> None:
+            written[path] = data
+
+        async def read(path: str, format: str = "text") -> bytearray:
+            return bytearray(written[path])
+
+        sandbox.commands.run = AsyncMock(side_effect=run)
+        sandbox.files.write = AsyncMock(side_effect=write)
+        sandbox.files.read = AsyncMock(side_effect=read)
+
+        fs = AsyncSandboxFileSystem(sandbox, "/home/user/workspace")
+        tool = BrowserTool(
+            project_path=tmp_path,
+            workspace_id="workspace",
+            thread_id=str(uuid.uuid4()),
+            connection_manager=AsyncMock(),
+            config=MagicMock(spec=AgentConfig),
+            caller=MagicMock(agent_name="browser-agent"),
+            filesystem=fs,
+            browser_manager=browser_manager,
+        )
+
+        result = await tool.browser_take_screenshot(filename="review/page.png")
+
+        assert result["saved_to"] == "review/page.png"
+        assert written["/home/user/workspace/review/page.png"] == large_png
+        assert not any("base64" in cmd for cmd in commands)
+        assert fs.read_bytes("review/page.png") == large_png
+
+    @pytest.mark.asyncio
+    async def test_expands_tilde_and_scratchpad_locally_but_not_tilde_in_sandbox(
+        self, tmp_path, browser_manager, monkeypatch
+    ):
+        fake_home = tmp_path / "home"
+        fake_home.mkdir()
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.setenv("HOME", str(fake_home))
+
+        png_bytes = b"\x89PNG\r\n\x1a\nexpanded"
+        browser_manager.screenshot.return_value = self._payload(png_bytes)
+
+        caller = MagicMock(agent_name="browser-agent", scratchpad_dir=scratch)
+        local_collection = ToolCollection(
+            project_path=project,
+            workspace_id="workspace",
+            thread_id=str(uuid.uuid4()),
+            connection_manager=AsyncMock(),
+            config=MagicMock(spec=AgentConfig),
+            caller=caller,
+            tool_config=ToolCollectionConfig(browser_only=True),
+            filesystem=LocalFileSystem(root_path=project),
+            browser_manager=browser_manager,
+        )
+
+        home_blocks = await local_collection.call("browser_take_screenshot", filename="~/shots/home.png")
+        assert isinstance(home_blocks[0], TextBlock)
+        assert home_blocks[0].text == f"Saved to {fake_home / 'shots' / 'home.png'}"
+        assert (fake_home / "shots" / "home.png").read_bytes() == png_bytes
+
+        scratch_blocks = await local_collection.call("browser_take_screenshot", filename="$KOLEGA_SCRATCHPAD/card.png")
+        assert isinstance(scratch_blocks[0], TextBlock)
+        assert scratch_blocks[0].text == f"Saved to {scratch / 'card.png'}"
+        assert (scratch / "card.png").read_bytes() == png_bytes
+
+        # Sandbox filesystem: host ~ must NOT be injected.
+        written: dict[str, bytes] = {}
+        sandbox = Mock()
+        sandbox.commands.run.side_effect = lambda cmd: Mock(
+            exit_code=1 if cmd.startswith("test -") else 0, stdout="", stderr=""
+        )
+        sandbox.files.write.side_effect = lambda path, data: written.__setitem__(path, data)
+        sandbox_collection = ToolCollection(
+            project_path=project,
+            workspace_id="workspace",
+            thread_id=str(uuid.uuid4()),
+            connection_manager=AsyncMock(),
+            config=MagicMock(spec=AgentConfig),
+            caller=MagicMock(agent_name="browser-agent", scratchpad_dir=None),
+            tool_config=ToolCollectionConfig(browser_only=True),
+            filesystem=SandboxFileSystem(sandbox, "/home/user/workspace"),
+            browser_manager=browser_manager,
+        )
+        sbx_blocks = await sandbox_collection.call("browser_take_screenshot", filename="~/shots/home.png")
+        assert isinstance(sbx_blocks[0], TextBlock)
+        assert sbx_blocks[0].text == "Saved to ~/shots/home.png"
+        assert str(fake_home) not in next(iter(written))

@@ -43,6 +43,7 @@ EDIT_PERMISSION_TOOLS = frozenset(
     {
         "edit",
         "apply_patch",
+        "browser_take_screenshot",
         "lsp_edit",
         "multi_edit",
         "resolve",
@@ -239,6 +240,8 @@ def permission_request_for_tool(tool_name: str, inputs: dict[str, Any]) -> Optio
 
     if tool_name in EDIT_PERMISSION_TOOLS:
         path = _path_from_edit_inputs(inputs, tool_name=tool_name)
+        if tool_name == "browser_take_screenshot" and not path:
+            return None
         return PermissionRequest(
             kind=PermissionKind.EDIT,
             tool_name=tool_name,
@@ -359,6 +362,9 @@ def _mcp_target_from_tool_name(tool_name: str) -> Optional[tuple[str, str]]:
 
 
 def _path_from_edit_inputs(inputs: dict[str, Any], *, tool_name: str = "") -> str:
+    if tool_name == "browser_take_screenshot":
+        value = inputs.get("filename")
+        return value.strip() if isinstance(value, str) else ""
     if tool_name == "apply_patch":
         raw = inputs.get("input")
         if not isinstance(raw, str):

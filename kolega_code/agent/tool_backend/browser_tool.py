@@ -1,3 +1,5 @@
+import asyncio
+import base64
 import json
 import urllib.parse
 from pathlib import Path
@@ -6,7 +8,25 @@ from typing import Any, Optional, Union
 from kolega_code.config import AgentConfig
 from kolega_code.events import AgentEvent
 from kolega_code.services.browser import PlaywrightBrowserManager, file_payload
+from kolega_code.services.file_system import LocalFileSystem
 from .base_tool import BaseTool
+
+_SCREENSHOT_EXTENSIONS: dict[str, frozenset[str]] = {
+    "png": frozenset({".png"}),
+    "jpeg": frozenset({".jpg", ".jpeg"}),
+}
+
+
+def _validate_screenshot_filename(filename: str, image_type: str) -> None:
+    expected = _SCREENSHOT_EXTENSIONS.get(image_type)
+    if expected is None:
+        raise ValueError("image_type must be png or jpeg.")
+    suffix = "" if filename.endswith(("/", "\\")) else Path(filename).suffix.lower()
+    if suffix not in expected:
+        allowed = " or ".join(sorted(expected))
+        raise ValueError(
+            f"Filename extension '{suffix or '(none)'}' does not match image_type '{image_type}' (expected {allowed})."
+        )
 
 
 _TARGET = {
@@ -343,6 +363,15 @@ BROWSER_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 ),
             },
             "scale": {"type": "string", "enum": ["css", "device"]},
+            "filename": {
+                "type": "string",
+                "description": (
+                    "Optional project-relative or absolute path to save the screenshot to, in addition to "
+                    "returning the image. Prefer a path outside the project, such as "
+                    "/tmp/screenshots/home-1440.png, so review screenshots are not committed with the "
+                    "project. The extension must match image_type (.png, or .jpg/.jpeg)."
+                ),
+            },
         }
     ),
     "browser_evaluate": _schema(
@@ -618,19 +647,40 @@ class BrowserTool(BaseTool):
             + "\n```"
         )
 
+    def _write_screenshot(self, save_path: str, image_b64: str) -> None:
+        if self.filesystem.is_dir(save_path):
+            raise ValueError(f"Filename is a directory: {save_path}")
+        parent = self.filesystem.get_parent(save_path)
+        if parent and parent not in {".", "/"} and not self.filesystem.exists(parent):
+            self.filesystem.mkdir(parent, parents=True, exist_ok=True)
+        self.filesystem.write_bytes(save_path, base64.b64decode(image_b64))
+
     async def browser_take_screenshot(
         self,
         target: Optional[str] = None,
         image_type: str = "png",
         full_page: bool = False,
         scale: str = "css",
+        filename: Optional[str] = None,
     ) -> dict[str, Any]:
-        return await self.browser_manager.screenshot(
+        resolved_image_type = _choice_or_default(image_type, "png")
+        save_path = _text_or_none(filename)
+        if save_path is not None:
+            save_path = save_path.strip()
+            _validate_screenshot_filename(save_path, resolved_image_type)
+        result = await self.browser_manager.screenshot(
             target=_text_or_none(target),
-            image_type=_choice_or_default(image_type, "png"),
+            image_type=resolved_image_type,
             full_page=full_page,
             scale=_choice_or_default(scale, "css"),
         )
+        if save_path is not None:
+            if isinstance(self.filesystem, LocalFileSystem):
+                await asyncio.to_thread(self._write_screenshot, save_path, result["image"])
+            else:
+                self._write_screenshot(save_path, result["image"])
+            result = {**result, "saved_to": save_path}
+        return result
 
     async def browser_evaluate(self, function: str, target: Optional[str] = None) -> str:
         return self._format_page(await self.browser_manager.evaluate(function, _text_or_none(target)))

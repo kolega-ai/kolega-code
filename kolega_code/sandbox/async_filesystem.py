@@ -1,7 +1,6 @@
 """Async FileSystem implementation for sandbox environments."""
 
 import os
-import base64
 import shlex
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
@@ -113,14 +112,12 @@ class AsyncSandboxFileSystem(FileSystem):
         """Read bytes from file."""
         full_path = self._resolve_path(path)
         try:
-            # For binary data, use base64 encoding via shell commands
-            # to avoid E2B files API text encoding issues
+
             async def _read_bytes():
-                result = await self.sandbox.commands.run(f"base64 {full_path}")
-                if result.exit_code != 0:
-                    raise FileNotFoundError(f"Could not read file {path}")
-                # Decode the base64 content
-                return base64.b64decode(result.stdout.strip())
+                content = await self.sandbox.files.read(full_path, format="bytes")
+                if isinstance(content, (bytes, bytearray, memoryview)):
+                    return bytes(content)
+                return content.encode("utf-8")
 
             return self._run_async(_read_bytes())
 
@@ -133,10 +130,9 @@ class AsyncSandboxFileSystem(FileSystem):
         try:
 
             async def _write():
-                # Ensure parent directory exists
                 parent_dir = os.path.dirname(full_path)
-                if parent_dir != self.root_path:
-                    await self.sandbox.commands.run(f"mkdir -p {parent_dir}")
+                if parent_dir and parent_dir != self.root_path:
+                    await self.sandbox.commands.run(f"mkdir -p {shlex.quote(parent_dir)}")
 
                 await self.sandbox.files.write(full_path, content)
 
@@ -150,19 +146,11 @@ class AsyncSandboxFileSystem(FileSystem):
         try:
 
             async def _write_bytes():
-                # Ensure parent directory exists
                 parent_dir = os.path.dirname(full_path)
-                if parent_dir != self.root_path:
-                    await self.sandbox.commands.run(f"mkdir -p {parent_dir}")
+                if parent_dir and parent_dir != self.root_path:
+                    await self.sandbox.commands.run(f"mkdir -p {shlex.quote(parent_dir)}")
 
-                # For binary data, use base64 encoding and write via shell commands
-                # to avoid E2B files API text encoding issues
-                encoded_content = base64.b64encode(content).decode("ascii")
-
-                result = await self.sandbox.commands.run(f"echo '{encoded_content}' | base64 -d > {full_path}")
-
-                if result.exit_code != 0:
-                    raise OSError(f"Failed to write binary file {path}: {result.stderr}")
+                await self.sandbox.files.write(full_path, content)
 
             self._run_async(_write_bytes())
 
@@ -175,7 +163,7 @@ class AsyncSandboxFileSystem(FileSystem):
         try:
 
             async def _exists():
-                result = await self.sandbox.commands.run(f"test -e {full_path}")
+                result = await self.sandbox.commands.run(f"test -e {shlex.quote(full_path)}")
                 return result.exit_code == 0
 
             return self._run_async(_exists())
@@ -188,7 +176,7 @@ class AsyncSandboxFileSystem(FileSystem):
         try:
 
             async def _is_file():
-                result = await self.sandbox.commands.run(f"test -f {full_path}")
+                result = await self.sandbox.commands.run(f"test -f {shlex.quote(full_path)}")
                 return result.exit_code == 0
 
             return self._run_async(_is_file())
@@ -201,7 +189,7 @@ class AsyncSandboxFileSystem(FileSystem):
         try:
 
             async def _is_dir():
-                result = await self.sandbox.commands.run(f"test -d {full_path}")
+                result = await self.sandbox.commands.run(f"test -d {shlex.quote(full_path)}")
                 return result.exit_code == 0
 
             return self._run_async(_is_dir())
@@ -215,7 +203,7 @@ class AsyncSandboxFileSystem(FileSystem):
 
             async def _stat():
                 # Use stat command to get file info
-                result = await self.sandbox.commands.run(f"stat -c '%s %Y %Z' {full_path}")
+                result = await self.sandbox.commands.run(f"stat -c '%s %Y %Z' {shlex.quote(full_path)}")
                 if result.exit_code != 0:
                     raise FileNotFoundError(f"File not found: {path}")
 
@@ -236,7 +224,7 @@ class AsyncSandboxFileSystem(FileSystem):
     async def _async_is_file(self, full_path: str) -> bool:
         """Async helper to check if path is a file."""
         try:
-            result = await self.sandbox.commands.run(f"test -f {full_path}")
+            result = await self.sandbox.commands.run(f"test -f {shlex.quote(full_path)}")
             return result.exit_code == 0
         except Exception:
             # E2B throws exception on non-zero exit codes
@@ -245,7 +233,7 @@ class AsyncSandboxFileSystem(FileSystem):
     async def _async_is_dir(self, full_path: str) -> bool:
         """Async helper to check if path is a directory."""
         try:
-            result = await self.sandbox.commands.run(f"test -d {full_path}")
+            result = await self.sandbox.commands.run(f"test -d {shlex.quote(full_path)}")
             return result.exit_code == 0
         except Exception:
             # E2B throws exception on non-zero exit codes
@@ -265,9 +253,9 @@ class AsyncSandboxFileSystem(FileSystem):
 
             async def _mkdir():
                 if parents:
-                    result = await self.sandbox.commands.run(f"mkdir -p {full_path}")
+                    result = await self.sandbox.commands.run(f"mkdir -p {shlex.quote(full_path)}")
                 else:
-                    result = await self.sandbox.commands.run(f"mkdir {full_path}")
+                    result = await self.sandbox.commands.run(f"mkdir {shlex.quote(full_path)}")
 
                 if result.exit_code != 0:
                     raise OSError(f"Failed to create directory {path}: {result.stderr}")

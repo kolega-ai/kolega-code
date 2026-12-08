@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, List, Optional, Sequ
 
 from .common import LogMixin
 from kolega_code.config import AgentConfig, EditProtocol
-from kolega_code.llm.models import ImageBlock, ToolDefinition
+from kolega_code.llm.models import ContentBlock, ImageBlock, TextBlock, ToolDefinition
 from kolega_code.tools import Tool, ToolRegistry
 from kolega_code.scratchpad import expand_scratchpad_reference
 from .tool_backend.hashline_v2 import format_hash_lines
@@ -31,13 +31,14 @@ if TYPE_CHECKING:
 # differ across edit protocols (``path`` vs ``file_path``), so expansion covers
 # every spelling the bound handler can accept; alias resolution has already
 # collapsed wrong-name arguments onto these by the time they are expanded.
-FILE_TOOL_PATH_PARAMS = frozenset({"path", "file_path", "rename"})
+FILE_TOOL_PATH_PARAMS = frozenset({"path", "file_path", "rename", "filename"})
 
 # Built-in tools whose path arguments expand ``$KOLEGA_SCRATCHPAD`` and leading
 # ``~``/``~/`` at the dispatch choke point (``Tool.call``) before the handler
 # runs, so shell-style references work consistently across every file tool.
 FILE_TOOLS_WITH_PATH_PARAMS = frozenset(
     {
+        "browser_take_screenshot",
         "write",
         "edit",
         "multi_edit",
@@ -818,10 +819,15 @@ class ToolCollection(LogMixin):
         image_type: str = "png",
         full_page: bool = False,
         scale: str = "css",
-    ) -> List[ImageBlock]:
+        filename: Optional[str] = None,
+    ) -> List[ContentBlock]:
         """Capture a visual screenshot of the page or one element."""
-        result = await self.browser_tool.browser_take_screenshot(target, image_type, full_page, scale)
-        return [ImageBlock(image_type="base64", media_type=result["media_type"], data=result["image"])]
+        result = await self.browser_tool.browser_take_screenshot(target, image_type, full_page, scale, filename)
+        blocks: List[ContentBlock] = []
+        if result.get("saved_to"):
+            blocks.append(TextBlock(text=f"Saved to {result['saved_to']}"))
+        blocks.append(ImageBlock(image_type="base64", media_type=result["media_type"], data=result["image"]))
+        return blocks
 
     async def read_image(self, path: str) -> List[Any]:
         """Read an image file from the project directory so you can see it."""
@@ -1176,8 +1182,11 @@ class ToolCollection(LogMixin):
         ),
         "browser": (
             "- browser: navigates and interacts with web pages via the browser_* tools (snapshot, click, "
-            "type, screenshot, ...). Use ONLY when the user explicitly asks to browse, visit, or interact "
-            "with a web page or requests a screenshot - not for general research or docs lookup."
+            "type, screenshot, ...). Use when the user asks to browse, visit, interact with, or screenshot "
+            "a web page, or when an active skill asks for a browser review (such as frontend-design) - not "
+            "for general research or docs lookup. The browser agent reports in text only, so you cannot see "
+            "its screenshots; to inspect one yourself, ask it to save the screenshot with filename under /tmp "
+            "and open the saved file with read_image."
         ),
         "coding": "- coding: a full coding agent for coding tasks, with streaming output.",
     }
