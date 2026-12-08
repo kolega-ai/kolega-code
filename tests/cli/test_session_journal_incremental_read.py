@@ -9,7 +9,13 @@ import uuid
 
 import pytest
 
-from kolega_code.cli.session_journal import SessionJournal, SessionJournalError
+from kolega_code.cli.session_journal import (
+    SessionEvent,
+    SessionJournal,
+    SessionJournalError,
+    _RootTurnRecovery,
+    _RootTurnRecoverySnapshot,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_cli_env")
 
@@ -20,14 +26,24 @@ def _journal(tmp_path: Path) -> SessionJournal:
     return journal
 
 
-def _line_like(journal: SessionJournal, event_type: str = "turn.started") -> bytes:
+def _line_like(
+    journal: SessionJournal,
+    event_type: str = "turn.started",
+    payload: dict | None = None,
+    turn_id: str | None = None,
+) -> bytes:
     """A complete, valid JSONL row for the next sequence number."""
     last = journal.read_events(repair_tail=False)[-1].to_dict()
     last["id"] = str(uuid.uuid4())
     last["seq"] = last["seq"] + 1
     last["type"] = event_type
-    last["payload"] = {"text": "completed later"}
+    last["payload"] = payload if payload is not None else {"text": "completed later"}
+    last["turn_id"] = turn_id
     return (json.dumps(last, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _cold_snapshot(tmp_path: Path) -> _RootTurnRecoverySnapshot | None:
+    return SessionJournal("incremental", tmp_path / "session")._root_recovery_snapshot()
 
 
 def test_appends_parse_only_the_new_suffix_and_return_the_same_events(
@@ -128,3 +144,105 @@ def test_sequence_gap_in_appended_bytes_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(SessionJournalError, match="sequence gap at line 3: expected 3, got 5"):
         journal.read_events(repair_tail=False)
+
+
+def test_appended_read_folds_only_the_new_suffix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = _journal(tmp_path)
+    journal.append("turn.started", actor="user", payload={"message": {"content": "first"}})
+    journal.append("assistant.message", actor="assistant", payload={"message": {"content": "reply"}})
+    journal.read_events(repair_tail=False)
+
+    journal.append("turn.started", actor="user", payload={"message": {"content": "second"}})
+    journal.append(
+        "assistant.message",
+        actor="assistant",
+        payload={"message": {"content": [{"type": "tool_call", "id": "call-1", "name": "read"}]}},
+    )
+    expected = _cold_snapshot(tmp_path)
+
+    rebuilds = 0
+    from kolega_code.cli import session_journal as session_journal_module
+
+    original = session_journal_module._rebuild_root_turn_recovery
+
+    def count_rebuilds(events: list[SessionEvent], epoch_id: str) -> _RootTurnRecovery | None:
+        nonlocal rebuilds
+        rebuilds += 1
+        return original(events, epoch_id)
+
+    monkeypatch.setattr(session_journal_module, "_rebuild_root_turn_recovery", count_rebuilds)
+    events = journal.read_events(repair_tail=False)
+
+    assert rebuilds == 0
+    assert [event.seq for event in events] == [1, 2, 3, 4, 5]
+    assert journal._root_recovery_snapshot() == expected
+
+
+def test_unchanged_read_reuses_folded_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = _journal(tmp_path)
+    journal.append("turn.started", actor="user", payload={"message": {"content": "only"}})
+    journal.read_events(repair_tail=False)
+
+    rebuilds = 0
+    from kolega_code.cli import session_journal as session_journal_module
+
+    original = session_journal_module._rebuild_root_turn_recovery
+
+    def count_rebuilds(events: list[SessionEvent], epoch_id: str) -> _RootTurnRecovery | None:
+        nonlocal rebuilds
+        rebuilds += 1
+        return original(events, epoch_id)
+
+    monkeypatch.setattr(session_journal_module, "_rebuild_root_turn_recovery", count_rebuilds)
+    first = journal.read_events(repair_tail=False)
+    second = journal.read_events(repair_tail=False)
+
+    assert rebuilds == 0
+    assert [event.to_dict() for event in second] == [event.to_dict() for event in first]
+
+
+def test_rewind_in_appended_bytes_forces_a_rebuild(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = _journal(tmp_path)
+    journal.append("turn.started", actor="user", payload={"message": {"content": "first"}})
+    journal.append("turn.completed", actor="system")
+    journal.append("turn.started", actor="user", payload={"message": {"content": "second"}})
+    journal.read_events(repair_tail=False)
+
+    with journal.events_path.open("ab") as stream:
+        stream.write(_line_like(journal, "context.rewound", {"boundary_seq": 2}))
+    expected = _cold_snapshot(tmp_path)
+
+    rebuilds = 0
+    from kolega_code.cli import session_journal as session_journal_module
+
+    original = session_journal_module._rebuild_root_turn_recovery
+
+    def count_rebuilds(events: list[SessionEvent], epoch_id: str) -> _RootTurnRecovery | None:
+        nonlocal rebuilds
+        rebuilds += 1
+        return original(events, epoch_id)
+
+    monkeypatch.setattr(session_journal_module, "_rebuild_root_turn_recovery", count_rebuilds)
+    journal.read_events(repair_tail=False)
+
+    assert rebuilds == 1
+    assert journal._root_recovery_snapshot() == expected
+
+
+def test_epoch_start_in_appended_bytes_updates_the_journal(tmp_path: Path) -> None:
+    journal = _journal(tmp_path)
+    journal.append("turn.started", actor="user", payload={"message": {"content": "first"}})
+    journal.read_events(repair_tail=False)
+
+    row = json.loads(_line_like(journal, "context.epoch_started", {}))
+    row["epoch_id"] = "next-epoch"
+    with journal.events_path.open("ab") as stream:
+        stream.write((json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8"))
+
+    journal.read_events(repair_tail=False)
+    cold = SessionJournal("incremental", tmp_path / "session")
+    cold.read_events(repair_tail=False)
+
+    assert journal.epoch_id == cold.epoch_id == "next-epoch"
+    assert journal._next_seq == cold._next_seq
+    assert journal._root_recovery_snapshot() == cold._root_recovery_snapshot()
