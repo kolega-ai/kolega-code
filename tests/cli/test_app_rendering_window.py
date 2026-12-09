@@ -359,6 +359,10 @@ async def test_transcript_history_stays_bounded_in_both_directions(
         initial_count = len(expected)
         disclosure_id = expected[-4]  # thinking entry 476
         disclosure = window.widgets[disclosure_id].query_one(Collapsible)
+        # Textual's Collapsible schedules scroll_visible after a refresh. Paging
+        # can start before that callback flushes, and its animated scroll then
+        # yanks the view back toward the disclosure mid-page (#1307).
+        monkeypatch.setattr(disclosure, "scroll_visible", lambda *args, **kwargs: None)
         disclosure.collapsed = False
         await wait_for_layout(pilot, lambda: disclosure.region.height > 3 and view.is_at_bottom())
 
