@@ -91,16 +91,6 @@ class SandboxTerminalManager(TerminalManager):
             raise RuntimeError("Cannot change terminal spill storage while sessions are running")
         self._spill_store = TerminalSpillStore(resolved)
 
-    def set_connection_manager(self, connection_manager: Any) -> None:
-        """
-        Set the connection manager for streaming terminal output.
-        This allows setting it after creation when it becomes available.
-
-        Args:
-            connection_manager: Connection manager for broadcasting events
-        """
-        self.connection_manager = connection_manager
-
     async def _ensure_default_terminal(self) -> str:
         """Ensure a default terminal exists and return its ID."""
         if self._default_terminal_id is None or self._default_terminal_id not in self.terminals:
