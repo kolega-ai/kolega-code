@@ -61,15 +61,25 @@ class _FrameStream:
 
     def __init__(self, kind: str) -> None:
         self._kind = kind
-        self._buf = ""
+        self._parts: list[str] = []
 
     def write(self, text: Any) -> int:
         if not isinstance(text, str):
             text = str(text)
-        self._buf += text
-        while "\n" in self._buf:
-            line, self._buf = self._buf.split("\n", 1)
+        if not text:
+            return 0
+        self._parts.append(text)
+        if "\n" not in text:
+            return len(text)
+        # Split once: slicing one line off the front per newline recopies the
+        # whole remaining buffer, so a large single print() was quadratic.
+        data = "".join(self._parts)
+        self._parts.clear()
+        lines = data.split("\n")
+        for line in lines[:-1]:
             _emit({"type": self._kind, "id": _current_id(), "data": line + "\n"})
+        if lines[-1]:
+            self._parts.append(lines[-1])
         return len(text)
 
     def writelines(self, lines: Any) -> None:
@@ -77,9 +87,9 @@ class _FrameStream:
             self.write(line)
 
     def flush(self) -> None:
-        if self._buf:
-            _emit({"type": self._kind, "id": _current_id(), "data": self._buf})
-            self._buf = ""
+        if self._parts:
+            _emit({"type": self._kind, "id": _current_id(), "data": "".join(self._parts)})
+            self._parts.clear()
 
     def isatty(self) -> bool:
         return False
