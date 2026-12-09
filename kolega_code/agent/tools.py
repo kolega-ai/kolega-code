@@ -575,6 +575,7 @@ class ToolCollection(LogMixin):
             self.config,
             self.caller,
             self.filesystem,
+            terminal_manager=self.terminal_manager,
         )
         memory_manager = getattr(self.caller, "memory_manager", None)
         if not isinstance(memory_manager, ProjectMemoryManager):
@@ -1510,9 +1511,7 @@ class ToolCollection(LogMixin):
         if method_name in ("web_search", "web_fetch") and not getattr(self.caller, "client_web_tools_enabled", True):
             return False
 
-        # Settings gate: eval can be disabled host-wide (AgentConfig.eval_enabled).
-        # Strict `is False` so Mock configs in tests keep the default (enabled).
-        if method_name == "eval" and getattr(self.config, "eval_enabled", True) is False:
+        if method_name == "eval" and not self.eval_tool.available:
             return False
 
         # Settings gate: LSP can be disabled host-wide (AgentConfig.lsp.enabled, from

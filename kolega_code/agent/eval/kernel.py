@@ -5,30 +5,29 @@
 executing cell, timeouts interrupt via SIGINT (escalating to SIGKILL, which
 costs the kernel its state), and shutdown drains gracefully.
 
-``EvalKernelManager`` owns one kernel per language for an agent session
-(workspace_id, thread_id). Managers are shared with sub-agents through a
-thread-keyed registry so kernel state persists across cells, tool calls, and
-sub-agent dispatches within the session. While a cell runs, the manager
-registers the executing agent on the loopback tool bridge so in-kernel
-``tool.<name>(args)`` calls route through that agent's standard tool path.
+``EvalKernelManager`` owns one kernel per language for an agent session.
+Local tool callbacks travel over loopback HTTP; sandbox callbacks use the
+kernel stream. Both dispatch through the executing agent's tool path.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import signal
 import sys
 import uuid
 from dataclasses import dataclass, field, replace
+from importlib.resources import files
 from pathlib import Path
-from typing import Any, Callable, ClassVar, Coroutine, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Coroutine, Dict, List, Optional, Tuple
 
 from kolega_code.llm.models import ImageBlock, TextBlock, ToolCall
 from kolega_code.services.terminal import build_child_env
 from kolega_code.tools import ToolError
 
-from .bridge import BridgeRegistration, ToolBridge
+from .bridge import LIST_TOOLS_OP, BridgeRegistration, ToolBridge
 from .env import EvalEnvironmentError, EvalEnvironmentManager, KernelEnvInfo, default_state_dir
 from .protocol import (
     FRAME_DISPLAY,
@@ -39,15 +38,34 @@ from .protocol import (
     FRAME_STDERR,
     FRAME_STDOUT,
     FRAME_STREAM_LIMIT,
+    FRAME_TOOL_CALL,
     STATUS_OK,
     ProtocolError,
     encode_frame,
     parse_frame,
 )
 
+if TYPE_CHECKING:
+    from kolega_code.sandbox.eval_process import SandboxEvalProcess
+
 STARTUP_TIMEOUT_S = 30.0
 INTERRUPT_GRACE_S = 5.0
 SHUTDOWN_GRACE_S = 1.0
+_MAX_CELL_TOOL_CALLS = 1024
+_MAX_PARALLEL_CELL_TOOL_CALLS = 32
+_SANDBOX_CALLBACK_TOOLS = frozenset(
+    {
+        "read",
+        "read_image",
+        "write",
+        "edit",
+        "multi_edit",
+        "exec_command",
+        "write_stdin",
+        "kill_command",
+        "list_sessions",
+    }
+)
 
 
 @dataclass
@@ -73,17 +91,19 @@ class EvalCellResult:
 
 
 class KernelUnavailableError(ToolError):
-    """The requested kernel language cannot run on this machine."""
+    """The requested kernel could not be started or reached."""
 
 
 class _Execution:
     """Accumulator for the frames of one in-flight cell."""
 
-    def __init__(self, msg_id: int, run_id: str) -> None:
+    def __init__(self, msg_id: int, run_id: str, bridge: Optional[BridgeRegistration] = None) -> None:
         self.msg_id = msg_id
         self.run_id = run_id
         self.done = asyncio.Event()
         self.result = EvalCellResult()
+        self.bridge = bridge
+        self.tool_requests: set[int] = set()
         self._stdout_parts: List[str] = []
         self._stderr_parts: List[str] = []
 
@@ -135,11 +155,13 @@ class _Execution:
 class BaseKernel:
     """One kernel subprocess speaking the NDJSON cell protocol."""
 
-    def __init__(self, *, language: str, cwd: str, env: Dict[str, str]) -> None:
+    def __init__(self, *, language: str, cwd: str, env: Dict[str, str], sandbox: Any = None) -> None:
         self.language = language
         self.cwd = cwd
         self.env = env
         self._proc: Optional[asyncio.subprocess.Process] = None
+        self._sandbox_process: Optional[SandboxEvalProcess] = None
+        self.sandbox: Any = sandbox
         self._reader_task: Optional[asyncio.Task] = None
         self._stderr_task: Optional[asyncio.Task] = None
         self._stderr_tail: List[str] = []
@@ -149,6 +171,7 @@ class BaseKernel:
         # Guards against overlapping execute() calls; the manager serializes per
         # language, and a non-blocking check there turns re-entry into an error.
         self._exec_lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
 
     # -- subclass hooks -----------------------------------------------------
 
@@ -163,6 +186,8 @@ class BaseKernel:
 
     @property
     def alive(self) -> bool:
+        if self.sandbox is not None:
+            return self._alive and self._sandbox_process is not None and self._sandbox_process.alive
         return self._alive and self._proc is not None and self._proc.returncode is None
 
     async def start(self) -> None:
@@ -170,27 +195,45 @@ class BaseKernel:
             return
         await self.shutdown()
         self._stderr_tail.clear()
-        self._proc = await asyncio.create_subprocess_exec(
-            *self.argv(),
-            cwd=self.cwd,
-            env=self.env,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            limit=FRAME_STREAM_LIMIT,
-        )
+        if self.sandbox is not None:
+            from kolega_code.sandbox.eval_process import SandboxEvalProcess
+
+            self._sandbox_process = await SandboxEvalProcess.start(
+                self.sandbox, self.argv(), cwd=self.cwd, env=self.env, frame_limit=FRAME_STREAM_LIMIT
+            )
+        else:
+            self._proc = await asyncio.create_subprocess_exec(
+                *self.argv(),
+                cwd=self.cwd,
+                env=self.env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=FRAME_STREAM_LIMIT,
+            )
         self._alive = True
         self._reader_task = asyncio.create_task(self._reader_loop())
         self._stderr_task = asyncio.create_task(self._stderr_loop())
         try:
             for cell in self.init_cells():
                 await asyncio.wait_for(self._run_silent(cell), timeout=STARTUP_TIMEOUT_S)
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await self.shutdown()
             raise
 
     async def shutdown(self, timeout: float = SHUTDOWN_GRACE_S) -> None:
         self._alive = False
+        current = self._current
+        if current is not None and current.bridge is not None:
+            current.bridge.cancel_in_flight()
+        sandbox_process = self._sandbox_process
+        if sandbox_process is not None:
+            try:
+                await sandbox_process.close()
+            finally:
+                self._sandbox_process = None
+                await self._finish_shutdown()
+            return
         proc = self._proc
         self._proc = None
         if proc is not None and proc.returncode is None:
@@ -209,9 +252,12 @@ class BaseKernel:
                     await asyncio.wait_for(proc.wait(), timeout=timeout)
                 except asyncio.TimeoutError:
                     pass
-        for task in (self._reader_task, self._stderr_task):
-            if task is not None:
-                task.cancel()
+        await self._finish_shutdown()
+
+    async def _finish_shutdown(self) -> None:
+        tasks = tuple(task for task in (self._reader_task, self._stderr_task) if task is not None)
+        for task in tasks:
+            task.cancel()
         self._reader_task = None
         self._stderr_task = None
         current = self._current
@@ -220,6 +266,8 @@ class BaseKernel:
             current.result.notes.append("kernel was shut down mid-cell")
             current.done.set()
         self._current = None
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def _kill_proc(self, proc: asyncio.subprocess.Process) -> None:
         try:
@@ -230,10 +278,14 @@ class BaseKernel:
     # -- protocol I/O -------------------------------------------------------
 
     async def _reader_loop(self) -> None:
-        assert self._proc is not None and self._proc.stdout is not None
+        if self._sandbox_process is not None:
+            readline = self._sandbox_process.read_stdout_line
+        else:
+            assert self._proc is not None and self._proc.stdout is not None
+            readline = self._proc.stdout.readline
         try:
             while True:
-                line = await self._proc.stdout.readline()
+                line = await readline()
                 if not line:
                     break
                 try:
@@ -246,8 +298,8 @@ class BaseKernel:
                         current.append_stdout(line.decode("utf-8", "replace"))
                     continue
                 self._route_frame(frame)
-        except (ConnectionError, asyncio.IncompleteReadError, ValueError):
-            pass
+        except (OSError, RuntimeError, asyncio.IncompleteReadError, ValueError) as exc:
+            self._stderr_tail.append(str(exc))
         finally:
             self._alive = False
             current = self._current
@@ -259,28 +311,101 @@ class BaseKernel:
                 current.done.set()
 
     async def _stderr_loop(self) -> None:
-        assert self._proc is not None and self._proc.stderr is not None
+        sandbox_process = self._sandbox_process
+        if sandbox_process is None:
+            assert self._proc is not None and self._proc.stderr is not None
+            stderr = self._proc.stderr
         try:
             while True:
-                chunk = await self._proc.stderr.read(4096)
+                chunk = await sandbox_process.read_stderr() if sandbox_process is not None else await stderr.read(4096)
                 if not chunk:
                     break
                 self._stderr_tail.append(chunk.decode("utf-8", "replace"))
                 del self._stderr_tail[:-50]
-        except (ConnectionError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             pass
 
     def _route_frame(self, frame: Dict[str, Any]) -> None:
         current = self._current
-        if current is None or frame.get("id") != current.msg_id:
+        if current is None or current.done.is_set() or frame.get("id") != current.msg_id:
+            return
+        if frame["type"] == FRAME_TOOL_CALL:
+            self._route_tool_call(current, frame)
             return
         current.handle_frame(frame)
 
+    def _route_tool_call(self, execution: _Execution, frame: Dict[str, Any]) -> None:
+        bridge = execution.bridge
+        request_id = frame.get("request_id")
+        name, args = frame.get("name"), frame.get("args")
+        if (
+            bridge is None
+            or bridge.cancelled
+            or frame.get("run") != execution.run_id
+            or type(frame.get("id")) is not int
+            or type(request_id) is not int
+            or request_id <= 0
+            or request_id in execution.tool_requests
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(args, dict)
+        ):
+            return
+        if len(execution.tool_requests) >= _MAX_CELL_TOOL_CALLS or len(bridge.tasks) >= _MAX_PARALLEL_CELL_TOOL_CALLS:
+            execution.result.status = "error"
+            execution.result.notes.append("sandbox eval exceeded the tool callback limit; kernel state was lost")
+            self._alive = False
+            bridge.cancel_in_flight()
+            execution.done.set()
+            return
+        execution.tool_requests.add(request_id)
+        task = asyncio.create_task(self._respond_to_tool_call(execution, bridge, request_id, name, args))
+        bridge.tasks.add(task)
+        task.add_done_callback(bridge.tasks.discard)
+
+    async def _respond_to_tool_call(
+        self, execution: _Execution, bridge: BridgeRegistration, request_id: int, name: str, args: dict[str, Any]
+    ) -> None:
+        if execution.done.is_set() or bridge.cancelled:
+            return
+        reply = {"type": "tool_result", "id": execution.msg_id, "run": execution.run_id, "request_id": request_id}
+        try:
+            if name == LIST_TOOLS_OP:
+                value = bridge.tool_lister() if bridge.tool_lister else []
+            else:
+                value = await bridge.tool_caller(name, args)
+            data = encode_frame({**reply, "ok": True, "value": value})
+            if len(data) > FRAME_STREAM_LIMIT:
+                raise ToolError("tool result is too large for the sandbox eval bridge")
+        except Exception as exc:
+            data = encode_frame({**reply, "ok": False, "error": (str(exc) or type(exc).__name__)[:4096]})
+        async with self._write_lock:
+            if self._current is execution and not execution.done.is_set() and not bridge.cancelled:
+                try:
+                    await self._send_frame(data)
+                except KernelUnavailableError as exc:
+                    execution.result.status = "error"
+                    execution.result.notes.append(str(exc))
+                    execution.done.set()
+
     async def _write_frame(self, frame: Dict[str, Any]) -> None:
+        async with self._write_lock:
+            await self._send_frame(encode_frame(frame))
+
+    async def _send_frame(self, data: bytes) -> None:
+        if self._sandbox_process is not None and self.alive:
+            if len(data) > FRAME_STREAM_LIMIT:
+                raise ToolError("sandbox eval input frame is too large")
+            try:
+                await self._sandbox_process.write(data)
+            except Exception as exc:
+                self._alive = False
+                raise KernelUnavailableError(f"{self.language} sandbox kernel input failed: {exc}") from exc
+            return
         if not self.alive or self._proc is None or self._proc.stdin is None:
             raise KernelUnavailableError(f"{self.language} kernel is not running")
         try:
-            self._proc.stdin.write(encode_frame(frame))
+            self._proc.stdin.write(data)
             await self._proc.stdin.drain()
         except (BrokenPipeError, ConnectionError, RuntimeError) as exc:
             self._alive = False
@@ -297,9 +422,11 @@ class BaseKernel:
                 detail = f"{execution.result.error.ename}: {execution.result.error.evalue}"
             raise KernelUnavailableError(f"{self.language} kernel init failed: {detail or 'unknown error'}")
 
-    async def _begin_execution(self, code: str, *, run_id: str, silent: bool) -> _Execution:
+    async def _begin_execution(
+        self, code: str, *, run_id: str, silent: bool, bridge: Optional[BridgeRegistration] = None
+    ) -> _Execution:
         self._msg_id += 1
-        execution = _Execution(self._msg_id, run_id)
+        execution = _Execution(self._msg_id, run_id, bridge)
         self._current = execution
         await self._write_frame(
             {
@@ -313,36 +440,49 @@ class BaseKernel:
         )
         return execution
 
-    async def execute(self, code: str, *, run_id: str, timeout: Optional[float]) -> EvalCellResult:
+    async def execute(
+        self, code: str, *, run_id: str, timeout: Optional[float], bridge: Optional[BridgeRegistration] = None
+    ) -> EvalCellResult:
         """Run one cell, interrupting on timeout/cancellation."""
         if self._exec_lock.locked():
             raise ToolError(f"{self.language} kernel is busy with another cell")
         async with self._exec_lock:
             if not self.alive:
                 raise KernelUnavailableError(f"{self.language} kernel is not running")
-            execution = await self._begin_execution(code, run_id=run_id, silent=False)
+            execution: Optional[_Execution] = None
             try:
+                execution = await self._begin_execution(code, run_id=run_id, silent=False, bridge=bridge)
                 if timeout is not None and timeout > 0:
                     await asyncio.wait_for(execution.done.wait(), timeout=timeout)
                 else:
                     await execution.done.wait()
             except asyncio.TimeoutError:
+                assert execution is not None
                 execution.result.interrupted = True
                 note = await self._interrupt(execution)
                 execution.result.status = "error"
                 execution.result.notes.append(f"cell timed out after {timeout}s; {note}")
                 return self._finish(execution)
             except asyncio.CancelledError:
-                execution.result.interrupted = True
-                await self._interrupt(execution)
+                if self._current is not None:
+                    self._current.result.interrupted = True
+                    await self._interrupt(self._current)
                 raise
             finally:
-                if self._current is execution:
-                    self._current = None
+                self._current = None
+                if bridge is not None:
+                    bridge.cancel_in_flight()
+                    if bridge.tasks:
+                        await asyncio.gather(*bridge.tasks, return_exceptions=True)
+                if self.sandbox is not None and not self.alive:
+                    await self.shutdown()
             return self._finish(execution)
 
     async def _interrupt(self, execution: _Execution) -> str:
         """SIGINT the cell; escalate to kill. Returns a human note."""
+        if self.sandbox is not None:
+            await self.shutdown()
+            return "sandbox kernel was stopped and its state was lost"
         proc = self._proc
         if proc is None or proc.returncode is not None:
             return "kernel was already dead"
@@ -368,6 +508,22 @@ class BaseKernel:
     def _finish(self, execution: _Execution) -> EvalCellResult:
         execution.finish_output()
         return execution.result
+
+
+class SandboxKernel(BaseKernel):
+    def __init__(self, *, sandbox: Any, language: str, cwd: str, argv: List[str], init_cells: List[str]) -> None:
+        env = {"KOLEGA_EVAL_TOOL_TRANSPORT": "stdio"}
+        if language == "py":
+            env.update(PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+        super().__init__(language=language, cwd=cwd, env=env, sandbox=sandbox)
+        self._argv = argv
+        self._init_cells = init_cells
+
+    def argv(self) -> List[str]:
+        return self._argv
+
+    def init_cells(self) -> List[str]:
+        return self._init_cells
 
 
 # ---------------------------------------------------------------------------
@@ -418,7 +574,19 @@ def serialize_tool_result(result: Any) -> Dict[str, Any]:
 class EvalKernelManager:
     """Owns the session's kernels (one per language) and bridge registrations."""
 
-    _registry: ClassVar[Dict[Tuple[str, str], "EvalKernelManager"]] = {}
+    _registry: ClassVar[Dict[tuple, "EvalKernelManager"]] = {}
+
+    @staticmethod
+    def _key(workspace_id: str, thread_id: str, sandbox: Any, sandbox_cwd: Optional[str]) -> tuple:
+        if sandbox is None:
+            return workspace_id, thread_id
+        return workspace_id, thread_id, id(sandbox), sandbox_cwd
+
+    @classmethod
+    def find_thread(
+        cls, workspace_id: str, thread_id: str, sandbox: Any = None, sandbox_cwd: Optional[str] = None
+    ) -> Optional["EvalKernelManager"]:
+        return cls._registry.get(cls._key(workspace_id, thread_id, sandbox, sandbox_cwd))
 
     @classmethod
     def for_thread(
@@ -429,9 +597,11 @@ class EvalKernelManager:
         project_path: Path,
         config: object,
         scratchpad_dir: Optional[Path] = None,
+        sandbox: Any = None,
+        sandbox_cwd: Optional[str] = None,
     ) -> "EvalKernelManager":
         """Shared manager for an agent session; sub-agents join the same one."""
-        key = (workspace_id, thread_id)
+        key = cls._key(workspace_id, thread_id, sandbox, sandbox_cwd)
         manager = cls._registry.get(key)
         if manager is None or manager._shutdown:
             manager = cls(
@@ -440,6 +610,8 @@ class EvalKernelManager:
                 project_path=project_path,
                 config=config,
                 scratchpad_dir=scratchpad_dir,
+                sandbox=sandbox,
+                sandbox_cwd=sandbox_cwd,
             )
             cls._registry[key] = manager
         return manager
@@ -452,18 +624,29 @@ class EvalKernelManager:
         project_path: Path,
         config: object,
         scratchpad_dir: Optional[Path] = None,
+        sandbox: Any = None,
+        sandbox_cwd: Optional[str] = None,
     ) -> None:
         self.workspace_id = workspace_id
         self.thread_id = thread_id
         self.project_path = Path(project_path)
         self.config = config
         self.scratchpad_dir = Path(scratchpad_dir) if scratchpad_dir else None
+        self._sandbox: Any = sandbox
+        self._sandbox_cwd = sandbox_cwd
+        self._sandbox_runners: dict[str, str] = {}
+        self._sandbox_runner_dirs: set[str] = set()
         self.session_id = uuid.uuid4().hex
         self._kernels: Dict[str, BaseKernel] = {}
         self._locks: Dict[str, asyncio.Lock] = {}
         self._env_manager: Optional[EvalEnvironmentManager] = None
         self._env_info: Optional[KernelEnvInfo] = None
         self._shutdown = False
+        self._sandbox_cells: set[asyncio.Task[EvalCellResult]] = set()
+
+    @property
+    def is_shutdown(self) -> bool:
+        return self._shutdown
 
     # -- kernels ------------------------------------------------------------
 
@@ -474,6 +657,7 @@ class EvalKernelManager:
         so eval cells and shell commands share one durable session location.
         """
         env = build_child_env()
+        env["KOLEGA_EVAL_TOOL_TRANSPORT"] = "http"
         if self.scratchpad_dir is not None:
             env["KOLEGA_SCRATCHPAD"] = str(self.scratchpad_dir)
         return env
@@ -575,7 +759,9 @@ class EvalKernelManager:
         if kernel is not None:
             await kernel.shutdown()
             self._kernels.pop(language, None)
-        if language == "py":
+        if self._sandbox is not None:
+            kernel, notes = await self._start_sandbox_kernel(language)
+        elif language == "py":
             kernel, notes = await self._start_python_kernel()
         elif language == "js":
             kernel, notes = await self._start_js_kernel()
@@ -585,6 +771,74 @@ class EvalKernelManager:
         if restarted:
             notes = list(notes) + ["The previous kernel died; restarted with fresh state."]
         return kernel, notes
+
+    async def _start_sandbox_kernel(self, language: str) -> Tuple[BaseKernel, List[str]]:
+        from kolega_code.sandbox.eval_process import prepare_sandbox_runner
+
+        cwd = self._sandbox_cwd
+        if cwd is None:
+            raise KernelUnavailableError("sandbox eval requires a sandbox workspace path")
+        if language == "py":
+            from .py_kernel import python_init_cells
+
+            required = "Python 3.11+ (`python3`)"
+            probe = """python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'"""
+            init = python_init_cells(cwd)
+        elif language == "js":
+            required = "Bun or Node.js 18+"
+            probe = (
+                """if bun --version >/dev/null 2>&1; then printf bun; """
+                """elif node -e 'process.exit(+process.versions.node.split(".")[0] < 18)' """
+                """ >/dev/null 2>&1; then printf node; else exit 1; fi"""
+            )
+            init = [files("kolega_code.agent.eval").joinpath("prelude.js").read_text(encoding="utf-8")]
+        else:
+            raise ToolError(f"unsupported eval language {language!r}; use 'py' or 'js'")
+
+        try:
+            runtime = await self._sandbox.commands.run(probe, cwd=cwd, timeout=10, request_timeout=10)
+            if runtime.exit_code != 0:
+                raise RuntimeError(f"runtime probe exited with status {runtime.exit_code}")
+            if language == "py":
+                executable = "python3"
+            else:
+                executable = runtime.stdout.strip()
+                if executable not in {"bun", "node"}:
+                    raise RuntimeError("unexpected runtime probe result")
+        except Exception as exc:
+            raise KernelUnavailableError(
+                f"Sandbox {language} eval requires {required} on the sandbox PATH. "
+                "Check the runtime and workspace in the sandbox or use exec_command."
+            ) from exc
+
+        filename = f"runner.{language}"
+        try:
+            runner = self._sandbox_runners.get(language)
+            if runner is None:
+                directory = self._sandbox_runner_directory(language)
+                if directory not in self._sandbox_runner_dirs:
+                    await self._sandbox.commands.run(
+                        f"mkdir -m 700 -- {shlex.quote(directory)}", timeout=5, request_timeout=5
+                    )
+                    self._sandbox_runner_dirs.add(directory)
+                runner = await prepare_sandbox_runner(
+                    self._sandbox,
+                    filename=filename,
+                    source=files("kolega_code.agent.eval").joinpath(filename).read_text(encoding="utf-8"),
+                    directory=directory,
+                )
+                self._sandbox_runners[language] = runner
+            argv = [executable, "-u", runner] if language == "py" else [executable, runner]
+            kernel = SandboxKernel(sandbox=self._sandbox, language=language, cwd=cwd, argv=argv, init_cells=init)
+            await kernel.start()
+        except Exception as exc:
+            raise KernelUnavailableError(
+                f"Could not start the {language} kernel inside the sandbox: {exc}. Use exec_command instead."
+            ) from exc
+        return kernel, []
+
+    def _sandbox_runner_directory(self, language: str) -> str:
+        return f"/tmp/kolega-eval-{self.session_id}-{language}"
 
     async def _stop_kernel(self, language: str) -> None:
         kernel = self._kernels.pop(language, None)
@@ -597,6 +851,8 @@ class EvalKernelManager:
         async def call(name: str, args: Any) -> Any:
             if not isinstance(args, dict):
                 raise ToolError(f"tool {name!r} via the eval bridge needs an object of arguments")
+            if self._sandbox is not None and name not in _SANDBOX_CALLBACK_TOOLS:
+                raise ToolError(f"tool {name!r} is not available from sandbox eval")
             if name == "eval":
                 language = str(args.get("language") or "")
                 if language in self._locks and self._locks[language].locked():
@@ -617,6 +873,8 @@ class EvalKernelManager:
                 return []
             tools: List[Dict[str, str]] = []
             for definition in collection.get_tool_list():
+                if self._sandbox is not None and definition.name not in _SANDBOX_CALLBACK_TOOLS:
+                    continue
                 summary = (definition.description or "").strip().splitlines()
                 tools.append({"name": definition.name, "summary": summary[0] if summary else ""})
             return tools
@@ -637,6 +895,18 @@ class EvalKernelManager:
         """Run one cell on the session's kernel for ``language``."""
         if self._shutdown:
             raise ToolError("the eval kernel manager for this session has been shut down")
+        if self._sandbox is None:
+            return await self._execute(language, code, agent, timeout, reset)
+        task = asyncio.create_task(self._execute(language, code, agent, timeout, reset))
+        self._sandbox_cells.add(task)
+        try:
+            return await task
+        finally:
+            self._sandbox_cells.discard(task)
+
+    async def _execute(
+        self, language: str, code: str, agent: object, timeout: Optional[float], reset: bool
+    ) -> EvalCellResult:
         lock = self._locks.setdefault(language, asyncio.Lock())
         if lock.locked():
             raise ToolError(
@@ -648,11 +918,15 @@ class EvalKernelManager:
                 await self._stop_kernel(language)
             kernel, notes = await self._get_or_start_kernel(language)
             run_id = uuid.uuid4().hex
-            bridge = await ToolBridge.ensure()
             registration = BridgeRegistration(
                 tool_caller=self._make_tool_caller(agent),
                 tool_lister=self._make_tool_lister(agent),
             )
+            if self._sandbox is not None:
+                result = await kernel.execute(code, run_id=run_id, timeout=timeout, bridge=registration)
+                result.notes = notes + result.notes
+                return result
+            bridge = await ToolBridge.ensure()
             unregister = bridge.register(self.session_id, run_id, registration)
             try:
                 try:
@@ -674,8 +948,25 @@ class EvalKernelManager:
         if self._shutdown:
             return
         self._shutdown = True
-        for language in list(self._kernels):
-            await self._stop_kernel(language)
-        key = (self.workspace_id, self.thread_id)
-        if EvalKernelManager._registry.get(key) is self:
-            del EvalKernelManager._registry[key]
+        key = self._key(self.workspace_id, self.thread_id, self._sandbox, self._sandbox_cwd)
+        try:
+            cells = tuple(self._sandbox_cells)
+            for cell in cells:
+                cell.cancel()
+            if cells:
+                await asyncio.gather(*cells, return_exceptions=True)
+            try:
+                results = await asyncio.gather(
+                    *(self._stop_kernel(language) for language in list(self._kernels)),
+                    return_exceptions=True,
+                )
+            finally:
+                if self._sandbox_runner_dirs:
+                    directories = shlex.join(sorted(self._sandbox_runner_dirs))
+                    await self._sandbox.commands.run(f"rm -rf -- {directories}", timeout=5, request_timeout=5)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+        finally:
+            if EvalKernelManager._registry.get(key) is self:
+                del EvalKernelManager._registry[key]

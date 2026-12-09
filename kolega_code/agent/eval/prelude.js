@@ -14,7 +14,7 @@ const __kcFs = require("node:fs");
 const __kcPath = require("node:path");
 const __kcCp = require("node:child_process");
 
-async function __kolegaBridgeCall(name, args) {
+async function __kolegaHttpBridgeCall(name, args) {
   const base = process.env.KOLEGA_TOOL_BRIDGE_URL;
   const token = process.env.KOLEGA_TOOL_BRIDGE_TOKEN;
   const session = process.env.KOLEGA_TOOL_BRIDGE_SESSION;
@@ -34,7 +34,10 @@ async function __kolegaBridgeCall(name, args) {
   if (!data || data.ok !== true) {
     throw new Error((data && data.error) || `bridge call '${name}' failed`);
   }
-  const value = data.value;
+  return data.value;
+}
+
+function __kolegaUnwrapToolValue(value) {
   if (
     value &&
     typeof value === "object" &&
@@ -47,6 +50,16 @@ async function __kolegaBridgeCall(name, args) {
   return value;
 }
 
+function __kolegaBridgeCall(name, args) {
+  if (typeof __kolega_tool_call__ !== "function") {
+    return __kolegaHttpBridgeCall(name, args).then(__kolegaUnwrapToolValue);
+  }
+  const result = __kolega_tool_call__(name, args).then(__kolegaUnwrapToolValue);
+  // An unawaited call can be rejected by cell teardown without crashing the kernel.
+  result.catch(() => {});
+  return result;
+}
+
 const tool = new Proxy(
   {},
   {
@@ -57,7 +70,7 @@ const tool = new Proxy(
   },
 );
 
-async function listTools() {
+function listTools() {
   return __kolegaBridgeCall("__list_tools__", {});
 }
 
@@ -108,10 +121,15 @@ function setGlobal(name, value) {
 }
 
 function parallel(thunks) {
-  return Promise.all(thunks.map((thunk) => thunk()));
+  const result = Promise.all(thunks.map((thunk) => thunk()));
+  if (typeof __kolega_tool_call__ === "function") result.catch(() => {});
+  return result;
 }
 
 function npm_install(...packages) {
+  if (typeof __kolega_tool_call__ === "function") {
+    throw new Error("npm_install is unavailable in sandbox eval; use a sandbox with the package installed");
+  }
   if (!packages.length) throw new Error("npm_install(...) needs at least one package name");
   const cmd = JSON.parse(process.env.KOLEGA_EVAL_NPM_INSTALL_CMD || "[]");
   if (!cmd.length) throw new Error("npm_install is unavailable in this kernel");
