@@ -6,6 +6,22 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+## 0.64.0 - 2026-12-09
+
+### Changed
+
+- **Faster Python eval output.** Large multiline prints are processed without
+  repeatedly copying the remaining output.
+- **Ollama Cloud catalog.** Added Ergo and GLM-5.4 and refreshed model metadata.
+
+### Fixed
+
+- **Eval in hosted sandboxes.** Persistent Python and JavaScript kernels now
+  run in the same workspace as `exec_command` and can call the agent's file
+  and terminal tools through the usual permissions. The sandbox must already
+  have the requested runtime; eval never falls back to the host. Stopping or
+  timing out a cell discards that kernel's state. Local eval is unchanged.
+
 ## 0.63.0 - 2026-12-08
 
 ### Added
