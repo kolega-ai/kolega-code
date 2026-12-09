@@ -34,6 +34,17 @@ def materialize_runner(state_dir: Path) -> Path:
     return target
 
 
+def python_init_cells(cwd: str) -> List[str]:
+    return [
+        "import os as _os, sys as _sys\n"
+        f"_cwd = {json.dumps(cwd)}\n"
+        "_os.chdir(_cwd)\n"
+        "if _cwd not in _sys.path:\n"
+        "    _sys.path.insert(0, _cwd)\n",
+        _resource_text(_PRELUDE_RESOURCE),
+    ]
+
+
 class PythonKernel(BaseKernel):
     """Persistent Python kernel (one subprocess, NDJSON cell protocol)."""
 
@@ -46,11 +57,4 @@ class PythonKernel(BaseKernel):
         return [self._python_path, "-u", str(self._runner_path)]
 
     def init_cells(self) -> List[str]:
-        init = (
-            "import os as _os, sys as _sys\n"
-            f"_cwd = {json.dumps(self.cwd)}\n"
-            "_os.chdir(_cwd)\n"
-            "if _cwd not in _sys.path:\n"
-            "    _sys.path.insert(0, _cwd)\n"
-        )
-        return [init, _resource_text(_PRELUDE_RESOURCE)]
+        return python_init_cells(self.cwd)

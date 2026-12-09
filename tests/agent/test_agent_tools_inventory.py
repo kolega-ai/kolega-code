@@ -963,6 +963,8 @@ def test_get_host_present_with_sandbox_terminal_manager(project_path, mock_conne
     tool_names = {tool.name for tool in agent.tool_collection.get_tool_list()}
     assert "get_host" in tool_names
     assert agent.tool_collection.has_tool("get_host") is True
+    assert "eval" not in tool_names
+    assert agent.tool_collection.has_tool("exec_command")
 
     # The registered tool resolves the host from the sandbox, not localhost.
     host = asyncio.run(agent.tool_collection.call("get_host", port=8000))

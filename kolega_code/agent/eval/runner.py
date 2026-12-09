@@ -26,6 +26,12 @@ import linecache
 import os
 import sys
 import traceback
+from collections.abc import Generator, Iterator
+from concurrent.futures import Future
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from queue import Queue
+from threading import Lock, Thread
 from typing import Any, Optional
 
 # The runner's own directory is added to sys.path[0] by the interpreter; remove
@@ -35,6 +41,7 @@ if sys.path and os.path.abspath(sys.path[0]) == _SCRIPT_DIR:
     sys.path.pop(0)
 
 _REAL_STDOUT = sys.stdout
+_OUTPUT_LOCK = Lock()
 
 _CURRENT = {"id": 0, "run": ""}
 _LOOP: Optional[asyncio.AbstractEventLoop] = None
@@ -46,10 +53,119 @@ _MAX_TRACEBACK_LINES = 60
 _MAX_REPR_CHARS = 4000
 
 
+def _write_frame(data: bytes) -> None:
+    with _OUTPUT_LOCK:
+        _REAL_STDOUT.buffer.write(data + b"\n")
+        _REAL_STDOUT.buffer.flush()
+
+
 def _emit(frame: dict) -> None:
-    data = json.dumps(frame, ensure_ascii=False, default=str).encode("utf-8", "replace") + b"\n"
-    _REAL_STDOUT.buffer.write(data)
-    _REAL_STDOUT.buffer.flush()
+    _write_frame(json.dumps(frame, ensure_ascii=False, default=str).encode("utf-8", "replace"))
+
+
+def _read_frames() -> Iterator[dict[str, Any]]:
+    for line in sys.stdin.buffer:
+        try:
+            msg = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if isinstance(msg, dict):
+            yield msg
+
+
+class _StdioBridge:
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._context: ContextVar[tuple[int, str] | None] = ContextVar("eval_tool_cell", default=None)
+        self._active: tuple[int, str] | None = None
+        self._commands: Queue[dict[str, Any] | None] = Queue()
+        self._pending: dict[int, Future[dict[str, Any]]] = {}
+        self._request_id = 0
+        self._closed = False
+
+    def _fail_pending(self, message: str) -> None:
+        for future in self._pending.values():
+            future.set_exception(RuntimeError(message))
+        self._pending.clear()
+
+    @contextmanager
+    def cell(self, msg_id: int, run: str) -> Generator[None, None, None]:
+        cell = (msg_id, run)
+        with self._lock:
+            self._active = cell
+        token = self._context.set(cell)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active = None
+                self._fail_pending("eval cell ended before the tool replied")
+            self._context.reset(token)
+
+    def call(self, name: object, args: dict[str, Any]) -> Any:
+        cell = self._context.get()
+        future: Future[dict[str, Any]] = Future()
+        with self._lock:
+            if cell is None or cell is not self._active:
+                raise RuntimeError("tool bridge requires an active eval cell")
+            if self._closed:
+                raise RuntimeError("tool bridge input closed")
+            if not isinstance(name, str):
+                raise TypeError("tool name must be a string")
+            self._request_id += 1
+            request_id = self._request_id
+            frame = {
+                "type": "tool_call",
+                "id": cell[0],
+                "run": cell[1],
+                "request_id": request_id,
+                "name": name,
+                "args": args,
+            }
+            _write_frame(json.dumps(frame, allow_nan=False).encode("utf-8"))
+            self._pending[request_id] = future
+        try:
+            reply = future.result()
+        finally:
+            with self._lock:
+                self._pending.pop(request_id, None)
+        if not reply["ok"]:
+            raise RuntimeError(reply.get("error") or f"bridge call {name!r} failed")
+        return reply.get("value")
+
+    def _receive(self) -> None:
+        try:
+            for msg in _read_frames():
+                match msg.get("type"):
+                    case "exec":
+                        self._commands.put(msg)
+                    case "exit":
+                        break
+                    case "tool_result":
+                        request_id = msg.get("request_id")
+                        msg_id = msg.get("id")
+                        with self._lock:
+                            if (
+                                self._active is not None
+                                and type(msg_id) is int
+                                and (msg_id, msg.get("run")) == self._active
+                                and type(request_id) is int
+                                and type(msg.get("ok")) is bool
+                            ):
+                                future = self._pending.pop(request_id, None)
+                                if future is not None:
+                                    future.set_result(msg)
+        finally:
+            with self._lock:
+                self._closed = True
+                self._fail_pending("tool bridge input closed")
+            self._commands.put(None)
+
+    def commands(self) -> Iterator[dict[str, Any]]:
+        # Only this thread reads stdin, including while the cell waits on parallel workers.
+        Thread(target=self._receive, name="eval-stdin", daemon=True).start()
+        while (msg := self._commands.get()) is not None:
+            yield msg
 
 
 def _current_id() -> int:
@@ -243,7 +359,7 @@ def _run_cell(code: str, msg_id: int, *, silent: bool) -> None:
             _emit({"type": "result", "id": msg_id, "bundle": _mime_bundle(value)})
 
 
-def _execute(msg: dict) -> None:
+def _execute(msg: dict, bridge: _StdioBridge | None = None) -> None:
     msg_id = int(msg.get("id") or 0)
     _CURRENT["id"] = msg_id
     _CURRENT["run"] = str(msg.get("run") or "")
@@ -259,7 +375,8 @@ def _execute(msg: dict) -> None:
     _emit({"type": "started", "id": msg_id})
     status = "ok"
     try:
-        _run_cell(str(msg.get("code") or ""), msg_id, silent=silent)
+        with bridge.cell(msg_id, _CURRENT["run"]) if bridge is not None and not silent else nullcontext():
+            _run_cell(str(msg.get("code") or ""), msg_id, silent=silent)
     except KeyboardInterrupt as exc:
         status = "error"
         _emit_error(msg_id, exc)
@@ -289,25 +406,18 @@ def main() -> None:
     sys.stdout = _FrameStream("stdout")
     sys.stderr = _FrameStream("stderr")
 
-    stdin = sys.stdin.buffer
-    while True:
-        line = stdin.readline()
-        if not line:
-            break
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(msg, dict):
-            continue
-        frame_type = msg.get("type")
-        if frame_type == "exit":
-            break
-        if frame_type == "exec":
-            _execute(msg)
+    if os.environ.get("KOLEGA_EVAL_TOOL_TRANSPORT") == "stdio":
+        bridge = _StdioBridge()
+        _NS["__kolega_tool_call__"] = bridge.call
+        for msg in bridge.commands():
+            _execute(msg, bridge)
+    else:
+        for msg in _read_frames():
+            frame_type = msg.get("type")
+            if frame_type == "exit":
+                break
+            if frame_type == "exec":
+                _execute(msg)
 
     try:
         if _LOOP is not None:

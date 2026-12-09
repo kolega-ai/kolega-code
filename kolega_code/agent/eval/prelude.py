@@ -6,7 +6,7 @@ read()/write()/env(), the tool.<name>(args) bridge proxy, list_tools(),
 parallel(), pip_install(), python_info(), log()/phase().
 
 Stdlib only. Runner provides __kolega_display__, __kolega_status__, and the
-__kolega_run_id__ global (updated per cell).
+__kolega_run_id__ global (updated per cell); stdio mode adds __kolega_tool_call__.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import subprocess as _subprocess
 import urllib.error as _urlerror
 import urllib.request as _urlrequest
 from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
+from contextvars import copy_context as _copy_context
 from pathlib import Path as _Path
 
 
@@ -83,7 +84,9 @@ def _bridge_config():
 
 
 def _bridge_call(name, args):
-    """POST one request to the host tool bridge and return its value."""
+    stdio_call = globals().get("__kolega_tool_call__")
+    if stdio_call is not None:
+        return stdio_call(name, args)
     base, token, session = _bridge_config()
     run_id = globals().get("__kolega_run_id__") or ""
     payload = _json.dumps({"session": session, "run": run_id, "name": name, "args": args}).encode("utf-8")
@@ -120,7 +123,7 @@ def _unwrap_tool_value(value):
 
 
 class _ToolCallable:
-    """Invokes one host-side tool via the loopback bridge."""
+    """Invokes one host-side tool."""
 
     __slots__ = ("_name",)
 
@@ -175,13 +178,27 @@ def list_tools():
 def parallel(thunks, max_workers=None):
     """Run callables concurrently (threads) and return their results in order."""
     thunks = list(thunks)
-    with _ThreadPoolExecutor(max_workers=max_workers or max(1, len(thunks))) as pool:
-        futures = [pool.submit(thunk) for thunk in thunks]
+    stdio = globals().get("__kolega_tool_call__") is not None
+    pool = _ThreadPoolExecutor(max_workers=max_workers or max(1, len(thunks)))
+    wait = True
+    try:
+        if stdio:
+            futures = [pool.submit(_copy_context().run, thunk) for thunk in thunks]
+        else:
+            futures = [pool.submit(thunk) for thunk in thunks]
         return [future.result() for future in futures]
+    except KeyboardInterrupt:
+        # Stdio workers are released by cell teardown, not by waiting for the host.
+        wait = not stdio
+        raise
+    finally:
+        pool.shutdown(wait=wait, cancel_futures=not wait)
 
 
 def pip_install(*packages):
     """Install packages into the kernel's dedicated Python environment."""
+    if "__kolega_tool_call__" in globals():
+        raise RuntimeError("pip_install is unavailable in sandbox eval; use a sandbox with the package installed")
     if not packages:
         raise ValueError("pip_install(...) needs at least one package name")
     cmd = _json.loads(_os.environ.get("KOLEGA_EVAL_PIP_INSTALL_CMD") or "[]")

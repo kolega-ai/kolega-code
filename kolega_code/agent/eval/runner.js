@@ -11,12 +11,9 @@
  * exposes setGlobal() for that case). The V8 script completion value of
  * unwrapped cells is emitted as the result frame.
  *
- * Input uses a blocking fs.readSync(0) line reader rather than stream events:
- * Bun (as of 1.2.x) does not deliver piped-stdin `data` events until more data
- * or EOF arrives, which deadlocks the request/response protocol. Blocking while
- * idle is safe because the host serializes frames — it sends the next cell only
- * after reading the current cell's `done` frame — so at most one frame is ever
- * in flight and the event loop is free for the duration of each cell.
+ * Read fd 0 directly: Bun's piped-stdin stream events can stall. Local mode
+ * reads synchronously between cells; stdio RPC keeps one async reader running
+ * while the cell awaits tool replies.
  */
 "use strict";
 
@@ -24,10 +21,12 @@ const vm = require("node:vm");
 const util = require("node:util");
 const path = require("node:path");
 const fs = require("node:fs");
+const { AsyncLocalStorage } = require("node:async_hooks");
 const { createRequire } = require("node:module");
 
 const JS_HOME = process.env.KOLEGA_EVAL_JS_HOME || process.cwd();
-const CURRENT = { id: 0, run: "" };
+const toolContext = process.env.KOLEGA_EVAL_TOOL_TRANSPORT === "stdio" ? new AsyncLocalStorage() : null;
+const CURRENT = { id: 0 };
 
 function emit(frame) {
   process.stdout.write(JSON.stringify(frame) + "\n");
@@ -147,6 +146,7 @@ const sandbox = {
   __kolega_status__: (op, data) =>
     emit({ type: "status", id: CURRENT.id, event: { op, ...(data || {}) } }),
 };
+if (toolContext) sandbox.__kolega_tool_call__ = callTool;
 sandbox.globalThis = sandbox;
 const context = vm.createContext(sandbox);
 
@@ -208,6 +208,43 @@ async function runCell(code, id, silent) {
 // handler only signals; handleExec owns all frame emission so `done` is sent
 // exactly once and the main loop resumes reading frames immediately.
 let activeCell = null;
+let inputClosed = false;
+let requestId = 0;
+const pendingTools = new Map();
+
+async function callTool(name, args) {
+  const cell = toolContext.getStore();
+  if (!cell || cell !== activeCell || cell.silent || cell.settled) {
+    throw new Error("tool bridge requires an active eval cell");
+  }
+  if (inputClosed) throw new Error("tool bridge input closed");
+  if (typeof name !== "string") throw new TypeError("tool name must be a string");
+
+  const payload = JSON.parse(JSON.stringify(args));
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new TypeError(`tool.${name}(...) expects an object of arguments`);
+  }
+  const request_id = ++requestId;
+  return new Promise((resolve, reject) => {
+    const { id, run } = cell;
+    emit({ type: "tool_call", id, run, request_id, name, args: payload });
+    pendingTools.set(request_id, { resolve, reject, name });
+  });
+}
+
+function receiveToolResult(msg) {
+  if (!activeCell || msg.id !== activeCell.id || msg.run !== activeCell.run || typeof msg.ok !== "boolean") return;
+  const pending = pendingTools.get(msg.request_id);
+  if (!pending) return;
+  pendingTools.delete(msg.request_id);
+  if (msg.ok) pending.resolve(msg.value);
+  else pending.reject(new Error(msg.error || `bridge call '${pending.name}' failed`));
+}
+
+function failPendingTools(message) {
+  for (const { reject } of pendingTools.values()) reject(new Error(message));
+  pendingTools.clear();
+}
 
 process.on("SIGINT", () => {
   if (activeCell && !activeCell.settled) {
@@ -218,9 +255,9 @@ process.on("SIGINT", () => {
 
 async function handleExec(msg) {
   const id = Number(msg.id) || 0;
+  const run = typeof msg.run === "string" ? msg.run : "";
   CURRENT.id = id;
-  CURRENT.run = typeof msg.run === "string" ? msg.run : "";
-  sandbox.__kolega_run_id__ = CURRENT.run;
+  sandbox.__kolega_run_id__ = run;
   if (typeof msg.cwd === "string" && msg.cwd) {
     try {
       process.chdir(msg.cwd);
@@ -229,20 +266,22 @@ async function handleExec(msg) {
     }
   }
   emit({ type: "started", id });
-  const cell = { id, settled: false, interrupt: () => {} };
+  const cell = { id, run, silent: Boolean(msg.silent), settled: false, interrupt: () => {} };
   activeCell = cell;
   const interrupted = new Promise((resolve) => {
     cell.interrupt = () => resolve({ kind: "interrupted" });
   });
   // Guard both outcomes so a cell finished early by SIGINT cannot produce an
   // unhandled rejection when its promise settles later.
-  const work = runCell(String(msg.code ?? ""), id, Boolean(msg.silent)).then(
+  const start = () => runCell(String(msg.code ?? ""), id, cell.silent);
+  const work = (toolContext ? toolContext.run(cell, start) : start()).then(
     (outcome) => ({ kind: "ok", outcome }),
     (err) => ({ kind: "error", err }),
   );
   const verdict = await Promise.race([work, interrupted]);
   cell.settled = true;
   activeCell = null;
+  failPendingTools("eval cell ended before the tool replied");
 
   if (verdict.kind === "interrupted") {
     emitError(id, new Error("cell interrupted (SIGINT)"));
@@ -261,48 +300,95 @@ async function handleExec(msg) {
   emit({ type: "done", id, status: "ok" });
 }
 
-/**
- * Read one newline-terminated frame from fd 0, blocking while idle. Returns
- * null on EOF. Bytes after the first newline in a read chunk are dropped,
- * which the host's strict request/response pacing makes unreachable.
- */
-function readLineSync() {
-  const chunk = Buffer.alloc(65536);
-  let acc = "";
+function parseFrame(line) {
+  try {
+    const msg = JSON.parse(line.toString("utf8"));
+    if (msg && typeof msg === "object") return msg;
+  } catch {
+    // Ignore malformed input lines.
+  }
+  return null;
+}
+
+class FrameReader {
+  buffer = Buffer.alloc(65536);
+  parts = [];
+
+  *frames(bytesRead) {
+    const chunk = this.buffer.subarray(0, bytesRead);
+    let start = 0;
+    for (let end = chunk.indexOf(0x0a); end !== -1; end = chunk.indexOf(0x0a, start)) {
+      const part = chunk.subarray(start, end);
+      const msg = parseFrame(this.parts.length ? Buffer.concat([...this.parts, part]) : part);
+      this.parts = [];
+      start = end + 1;
+      if (msg) yield msg;
+    }
+    if (start < bytesRead) this.parts.push(Buffer.from(chunk.subarray(start)));
+    if (bytesRead === 0 && this.parts.length) {
+      const msg = parseFrame(Buffer.concat(this.parts));
+      this.parts = [];
+      if (msg) yield msg;
+    }
+  }
+}
+
+function readSync(buffer) {
   while (true) {
-    let n;
     try {
-      n = fs.readSync(0, chunk, 0, chunk.length, null);
+      return fs.readSync(0, buffer, 0, buffer.length, null);
     } catch (err) {
       if (err && (err.code === "EAGAIN" || err.code === "EINTR")) continue;
       throw err;
     }
-    if (n === 0) return acc.length > 0 ? acc : null;
-    acc += chunk.toString("utf8", 0, n);
-    const newline = acc.indexOf("\n");
-    if (newline >= 0) return acc.slice(0, newline);
+  }
+}
+
+async function readAsync(buffer) {
+  while (true) {
+    try {
+      return await new Promise((resolve, reject) => {
+        fs.read(0, buffer, 0, buffer.length, null, (err, n) => (err ? reject(err) : resolve(n)));
+      });
+    } catch (err) {
+      if (err.code === "EINTR") continue;
+      if (err.code !== "EAGAIN") throw err;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
   }
 }
 
 async function main() {
-  while (true) {
-    const line = readLineSync();
-    if (line === null) break;
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let msg;
-    try {
-      msg = JSON.parse(trimmed);
-    } catch {
-      continue;
+  const reader = new FrameReader();
+  let work = Promise.resolve();
+  try {
+    while (true) {
+      const n = toolContext ? await readAsync(reader.buffer) : readSync(reader.buffer);
+      for (const msg of reader.frames(n)) {
+        if (msg.type === "exit") return;
+        if (msg.type === "exec") {
+          if (toolContext) {
+            work = work.then(() => handleExec(msg));
+            work.catch(fatal);
+          } else {
+            await handleExec(msg);
+          }
+        } else if (toolContext && msg.type === "tool_result") {
+          receiveToolResult(msg);
+        }
+      }
+      if (n === 0) return;
     }
-    if (!msg || typeof msg !== "object") continue;
-    if (msg.type === "exit") break;
-    if (msg.type === "exec") {
-      // The host serializes cells per kernel; no re-entry guard needed here.
-      await handleExec(msg);
-    }
+  } finally {
+    inputClosed = true;
+    failPendingTools("tool bridge input closed");
+    await work;
   }
+}
+
+function fatal(err) {
+  emitError(CURRENT.id, err);
+  process.stdout.write("", () => process.exit(1));
 }
 
 main()
@@ -312,7 +398,4 @@ main()
     // asked it to exit. Flush stdout first so no result frame is truncated.
     process.stdout.write("", () => process.exit(0));
   })
-  .catch((err) => {
-    emitError(CURRENT.id, err);
-    process.exit(1);
-  });
+  .catch(fatal);

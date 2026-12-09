@@ -56,8 +56,8 @@ Imports, variables, and functions survive across `eval` calls, across tool
 calls, and across sub-agents in the session, so the agent works incrementally
 (imports → define → test → use) instead of re-running whole scripts.
 
-Inside a cell, either kernel can **call back into the agent's own tools** over
-an authenticated loopback bridge — `tool.read({file_path: "main.py", offset: 1, limit: 40})`
+Inside a cell, either kernel can **call back into the agent's own tools** —
+`tool.read({file_path: "main.py", offset: 1, limit: 40})`
 from Python, or `await tool.read_image({path: "chart.png"})` from JavaScript.
 Bridge calls go through the same permission and hook pipeline as model-issued
 tool calls, and results arrive in each tool's model-facing format (for example,
@@ -68,7 +68,7 @@ For raw file contents — CSV loads, JSON handoffs — use the in-kernel
 vision-capable models), `env`, `list_tools()` for tool discovery, `parallel()`
 for concurrent calls, and `pip_install()` / `npm_install()` for adding packages.
 
-The Python kernel runs in a **dedicated managed CPython 3.14 environment**,
+On the local machine, the Python kernel runs in a **dedicated managed CPython 3.14 environment**,
 independent of both your project venv and the CLI's own interpreter. It includes
 numpy, pandas, matplotlib, and pillow, so data and charting work without
 touching project or CLI dependencies. Provisioning uses `uv` or an available
@@ -92,9 +92,24 @@ automatically. `eval_python_version` is deprecated and ignored. Use
 interpreter without the managed bundle.
 
 Set `reset: true` to wipe a kernel's state; `timeout` bounds a cell (interrupts
-with `KeyboardInterrupt` on Python). Cells run locally with the same trust level
-as `exec_command` and are gated by command permissions in ask mode. Disable the
-feature with `"eval_enabled": false` in settings.
+with `KeyboardInterrupt` on local Python). Cells are gated by command permissions
+in ask mode. Disable the feature with `"eval_enabled": false` in settings.
+
+#### Hosted sandboxes
+
+When an embedder supplies `AsyncSandboxFileSystem` and `SandboxTerminalManager`
+for the same sandbox (as the E2B and CubeSandbox adapters do), kernels run in
+that sandbox's project directory. The sandbox must already provide Python 3.11+
+as `python3`, or Bun or Node.js 18+ for JavaScript, on its `PATH`. Kolega uploads
+the runner scripts but does not provision runtimes or packages. The local eval
+environment settings and managed `pip_install()` / `npm_install()` helpers do
+not apply. If a runtime is missing, use `exec_command` or have the sandbox
+owner add it; eval never falls back to the host.
+
+Sandbox cells can call the agent's file and terminal tools, subject to the
+normal tool registry, permissions, and hooks. `list_tools()` / `listTools()`
+shows the available subset. Stopping or timing out a sandbox cell stops its
+kernel; the next cell starts with fresh state.
 
 ### Browser
 

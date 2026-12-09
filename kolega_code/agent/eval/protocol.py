@@ -5,6 +5,7 @@ One JSON object per line in each direction over the kernel's stdin/stdout.
 Host -> kernel frames:
     {"type": "exec", "id": int, "run": str, "code": str, "cwd": str, "silent": bool}
     {"type": "exit"}
+    {"type": "tool_result", "id": int, "run": str, "request_id": int, "ok": bool, ...}
 
 Kernel -> host frames:
     {"type": "started", "id": int}
@@ -15,6 +16,7 @@ Kernel -> host frames:
     {"type": "status",  "id": int, "event": {<op>: ...}}
     {"type": "error",   "id": int, "ename": str, "evalue": str, "traceback": [str]}
     {"type": "done",    "id": int, "status": "ok" | "error"}
+    {"type": "tool_call", "id": int, "run": str, "request_id": int, "name": str, "args": object}
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ FRAME_RESULT = "result"
 FRAME_STATUS = "status"
 FRAME_ERROR = "error"
 FRAME_DONE = "done"
+FRAME_TOOL_CALL = "tool_call"
 
 STATUS_OK = "ok"
 

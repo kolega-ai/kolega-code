@@ -9,9 +9,12 @@ lines, errors) for the model.
 from __future__ import annotations
 
 import json
+import posixpath
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from kolega_code.agent.eval.kernel import EvalCellResult, EvalKernelManager
+from kolega_code.services.file_system import LocalFileSystem
+from kolega_code.services.terminal import LocalTerminalManager
 from kolega_code.llm.models import ContentBlock, ImageBlock, TextBlock
 from kolega_code.tools import ToolError
 
@@ -96,23 +99,57 @@ class EvalTool(BaseTool):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._manager: Optional[EvalKernelManager] = None
+        self._sandbox, self._sandbox_cwd, self._local = self._resolve_backend()
+
+    def _resolve_backend(self) -> Tuple[Any, Optional[str], bool]:
+        filesystem, terminal = self.filesystem, self.terminal_manager
+        if (
+            isinstance(filesystem, LocalFileSystem)
+            and (terminal is None or isinstance(terminal, LocalTerminalManager))
+            and getattr(filesystem, "sandbox", None) is None
+            and getattr(terminal, "sandbox", None) is None
+        ):
+            return None, None, True
+
+        from kolega_code.sandbox import AsyncSandboxFileSystem, SandboxTerminalManager
+
+        if (
+            isinstance(filesystem, AsyncSandboxFileSystem)
+            and isinstance(terminal, SandboxTerminalManager)
+            and filesystem.sandbox is not None
+            and filesystem.sandbox is terminal.sandbox
+        ):
+            cwd = posixpath.normpath(posixpath.join(filesystem.root_path, self.project_path.as_posix()))
+            if posixpath.isabs(cwd):
+                return terminal.sandbox, cwd, False
+        return None, None, False
+
+    @property
+    def available(self) -> bool:
+        return getattr(self.config, "eval_enabled", True) is not False and (self._local or self._sandbox is not None)
 
     def _kernel_manager(self) -> EvalKernelManager:
-        if self._manager is None:
+        if not self.available:
+            raise ToolError("eval is disabled or unavailable for this execution environment; use exec_command instead")
+        if self._manager is None or self._manager.is_shutdown:
             self._manager = EvalKernelManager.for_thread(
                 workspace_id=self.workspace_id,
                 thread_id=self.thread_id,
                 project_path=self.project_path,
                 config=self.config,
-                scratchpad_dir=getattr(self.caller, "scratchpad_dir", None),
+                scratchpad_dir=getattr(self.caller, "scratchpad_dir", None) if self._local else None,
+                sandbox=self._sandbox,
+                sandbox_cwd=self._sandbox_cwd,
             )
         return self._manager
 
     async def shutdown_if_owner(self) -> None:
         """Shut down shared kernels. Only the top-level agent owns them."""
-        if getattr(self.caller, "sub_agent", False):
+        if getattr(self.caller, "sub_agent", False) or not (self._local or self._sandbox is not None):
             return
-        manager = self._manager
+        manager = self._manager or EvalKernelManager.find_thread(
+            self.workspace_id, self.thread_id, self._sandbox, self._sandbox_cwd
+        )
         if manager is not None:
             await manager.shutdown()
             self._manager = None
