@@ -1,9 +1,10 @@
 """Guard the test-only Textual style-rule cache.
 
-The cache is an optimisation, so these tests pin the two ways it could change
-behaviour: it must actually reuse computed rules across identical apps, and its
+The cache is an optimisation, so these tests pin the ways it could change
+behaviour: it must actually reuse computed rules across identical apps, its
 key must keep apart nodes whose CSS context differs only by ordered pseudo
-classes (which the widget's own ``_pseudo_classes_cache_key`` does not cover).
+classes (which the widget's own ``_pseudo_classes_cache_key`` does not cover),
+and the same must hold when the ordered state is on an ancestor compound.
 """
 
 from __future__ import annotations
@@ -53,6 +54,26 @@ class _FirstChildApp(App[None]):
                 yield Label(node_id, id=node_id)
 
 
+class _AncestorLastChildApp(App[None]):
+    CSS = """
+    Label { color: red; }
+    Vertical:last-child > Label { color: blue; }
+    """
+
+    def __init__(self, *, decoy: bool) -> None:
+        super().__init__()
+        self._decoy = decoy
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("target", id="target")
+        if self._decoy:
+            # Mounted after Vertical so both apps register the same widget CSS
+            # sources in the same order; only Vertical's sibling position,
+            # which `:last-child` on that ancestor compound reads, differs.
+            yield Label("decoy", id="decoy")
+
+
 def _colors(app: App[Any]) -> dict[str, str]:
     return {
         widget.id or type(widget).__name__: str(widget.styles.color)
@@ -91,6 +112,20 @@ async def test_ordered_pseudo_class_state_is_part_of_the_key() -> None:
     assert first_colors["b"] == RED
     assert second_colors["a"] == RED
     assert second_colors["b"] == BLUE
+
+
+@pytest.mark.asyncio
+async def test_ancestor_pseudo_class_state_is_part_of_the_key() -> None:
+    _textual_style_cache.clear()
+    # `#target`'s own path is identical in both apps; only Vertical's position
+    # among its screen siblings differs. A key that evaluated ordered state for
+    # the subject alone (never the ancestors) would replay the decoy app's red
+    # rule onto the app where Vertical is the last child.
+    with_decoy = await _mount(_AncestorLastChildApp(decoy=True))
+    without_decoy = await _mount(_AncestorLastChildApp(decoy=False))
+
+    assert with_decoy["target"] == RED
+    assert without_decoy["target"] == BLUE
 
 
 @pytest.mark.asyncio

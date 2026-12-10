@@ -19,7 +19,9 @@ its result. The key covers every input ``apply`` reads:
   ``_pseudo_classes_cache_key`` (hover/focus/disabled);
 * per-node values for any other pseudo class the stylesheet actually selects
   on (``focus-within``, ``can-focus``, ordered/empty state, ...), evaluated
-  individually so two different false/true combinations cannot collide;
+  individually so two different false/true combinations cannot collide. A
+  pseudo class that only appears on a subject compound is evaluated for the
+  node alone; only one that can match an ancestor is evaluated along the path;
 * the app state behind ``:dark``/``:light``/``:inline``/``:ansi``/``:nocolor``
   and the app's own ``:focus``/``:blur``.
 
@@ -90,20 +92,35 @@ def _stylesheet_signature(stylesheet: Any) -> int:
     return signature
 
 
-def _selecting_pseudo_classes(stylesheet: Any) -> tuple[frozenset[str], frozenset[str]]:
+def _selecting_pseudo_classes(stylesheet: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Pseudo classes the key must evaluate, split by where they can match.
+
+    A pseudo class on the subject compound (the right-most selector) can only
+    change the node's own rules, so it is evaluated once per node. One on an
+    earlier compound (an ancestor in a descendant/child selector) can change a
+    descendant's rules, so it has to be evaluated on every ancestor. Keeping the
+    two apart skips an ancestor-wide ``has_pseudo_class`` call for each pseudo
+    class that only ever appears on a subject.
+    """
     rules = stylesheet._rules
     cached = getattr(stylesheet, "_test_style_pseudos", None)
     if cached is not None and cached[0] == id(rules):
         return cached[1], cached[2]
     used: set[str] = set()
+    ancestor_used: set[str] = set()
     for rule in rules:
         for selector_set in rule.selector_set:
-            for selector in selector_set.selectors:
+            selectors = selector_set.selectors
+            for selector in selectors:
                 used.update(selector.pseudo_classes)
-    extras = frozenset(used - _PSEUDO_IN_CACHE_KEY - _APP_PSEUDO_CLASSES)
-    result = (frozenset(used), extras)
-    stylesheet._test_style_pseudos = (id(rules), result[0], result[1])
-    return result
+            # Selectors are stored left-to-right, so the last one is the subject.
+            for selector in selectors[:-1]:
+                ancestor_used.update(selector.pseudo_classes)
+    excluded = _PSEUDO_IN_CACHE_KEY | _APP_PSEUDO_CLASSES
+    node_names = tuple(sorted(used - excluded))
+    ancestor_names = tuple(sorted(ancestor_used - excluded))
+    stylesheet._test_style_pseudos = (id(rules), node_names, ancestor_names)
+    return node_names, ancestor_names
 
 
 def _app_state(node: DOMNode) -> tuple[Any, ...]:
@@ -118,9 +135,9 @@ def _app_state(node: DOMNode) -> tuple[Any, ...]:
     return (dark, app.app_focus, app.is_inline, app.native_ansi_color, app.no_color)
 
 
-def _node_key(node: DOMNode, extras: frozenset[str]) -> tuple[Any, ...]:
-    extra_names = tuple(sorted(extras))
+def _node_key(node: DOMNode, node_pseudos: tuple[str, ...], ancestor_pseudos: tuple[str, ...]) -> tuple[Any, ...]:
     parts: list[tuple[Any, ...]] = []
+    names = node_pseudos
     current: Any = node
     while isinstance(current, DOMNode):
         parts.append(
@@ -129,9 +146,10 @@ def _node_key(node: DOMNode, extras: frozenset[str]) -> tuple[Any, ...]:
                 current._id,
                 current.classes,
                 current._pseudo_classes_cache_key,
-                tuple(current.has_pseudo_class(name) for name in extra_names),
+                tuple(current.has_pseudo_class(name) for name in names) if names else (),
             )
         )
+        names = ancestor_pseudos
         parent = current._parent
         if not isinstance(parent, DOMNode):
             break
@@ -141,8 +159,8 @@ def _node_key(node: DOMNode, extras: frozenset[str]) -> tuple[Any, ...]:
 
 
 def _cache_key(stylesheet: Any, node: DOMNode) -> tuple[Any, ...]:
-    _, extras = _selecting_pseudo_classes(stylesheet)
-    return (_stylesheet_signature(stylesheet), _node_key(node, extras))
+    node_pseudos, ancestor_pseudos = _selecting_pseudo_classes(stylesheet)
+    return (_stylesheet_signature(stylesheet), _node_key(node, node_pseudos, ancestor_pseudos))
 
 
 def _apply(self, node: DOMNode, *, animate: bool = False, cache: dict | None = None) -> None:
