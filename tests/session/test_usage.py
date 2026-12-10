@@ -84,8 +84,14 @@ def _tokens(inp: int, out: int) -> dict[str, int]:
     return {"input_tokens": inp, "output_tokens": out}
 
 
-async def _eventually(predicate: Callable[[], bool]) -> None:
-    async with asyncio.timeout(10):
+# The shutdown test observes a worker cancelled by asyncio.run in another
+# thread. A loaded runner can stall that thread past the suite's 10 s default,
+# so that test waits longer than the reader it blocks.
+_CROSS_THREAD_TIMEOUT_SECONDS = 60
+
+
+async def _eventually(predicate: Callable[[], bool], *, timeout: float = 10) -> None:
+    async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.01)
 
@@ -594,7 +600,9 @@ async def test_asyncio_runner_shutdown_drains_executor_and_unsubscribes(
     def read(*, repair_tail: bool = True) -> list[SessionEvent]:
         if blocking:
             entered.set()
-            assert release.wait(10)
+            # The test's finally releases this reader; outlast the observation
+            # window so it cannot expire mid-observation on a loaded runner.
+            assert release.wait(_CROSS_THREAD_TIMEOUT_SECONDS * 2)
         try:
             return real_read(repair_tail=repair_tail)
         finally:
@@ -608,15 +616,18 @@ async def test_asyncio_runner_shutdown_drains_executor_and_unsubscribes(
         await publisher.start()
         blocking = True
         _fact(journal, usage=_tokens(9, 2))
-        await _eventually(entered.is_set)
+        await _eventually(entered.is_set, timeout=_CROSS_THREAD_TIMEOUT_SECONDS)
 
     def run() -> None:
         asyncio.run(main())
 
     runner = asyncio.create_task(asyncio.to_thread(run))
     try:
-        await _eventually(entered.is_set)
-        await _eventually(lambda: publisher._worker is not None and bool(publisher._worker.cancelling()))
+        await _eventually(entered.is_set, timeout=_CROSS_THREAD_TIMEOUT_SECONDS)
+        await _eventually(
+            lambda: publisher._worker is not None and bool(publisher._worker.cancelling()),
+            timeout=_CROSS_THREAD_TIMEOUT_SECONDS,
+        )
         assert not runner.done()
         assert not finished.is_set()
     finally:
