@@ -16,7 +16,6 @@ API_KEY_ENV = "AWS_BEARER_TOKEN_BEDROCK"
 API_KEY_ALIASES = ("BEDROCK_API_KEY",)
 REGION_ENVS = ("AWS_REGION", "AWS_DEFAULT_REGION")
 RUNTIME_HOST = "bedrock-runtime.{region}.amazonaws.com"
-COMPAT_TABLE_URL = "https://docs.aws.amazon.com/bedrock/latest/userguide/models-api-compatibility.html"
 
 ACCESS_KEY_ENV = "AWS_ACCESS_KEY_ID"
 SECRET_KEY_ENV = "AWS_SECRET_ACCESS_KEY"
