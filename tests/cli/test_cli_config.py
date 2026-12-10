@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+import kolega_code.cli.provider_registry as provider_registry
 from kolega_code.config import AgentConfig, EditProtocol, ModelConfig, ModelProvider
 from kolega_code.cli.config import (
     CliConfigError,
@@ -1201,3 +1202,58 @@ def test_build_agent_config_endpoint_temperature_validation(tmp_path: Path) -> N
                     endpoint_url="http://localhost:11434/v1", endpoint_temperature=bad, model="m"
                 ),
             )
+
+
+def _saved_ui_settings(tmp_path: Path) -> tuple[CliSettings, SettingsStore]:
+    settings = CliSettings(active_provider=UI_DEFAULT_PROVIDER, active_model=UI_DEFAULT_MODEL)
+    settings.set_api_key(UI_DEFAULT_PROVIDER, "fake-ui-key")
+    store = SettingsStore(tmp_path / "state")
+    store.save(settings)
+    return settings, store
+
+
+def test_repeated_build_reuses_unchanged_ui_model_options(tmp_path: Path) -> None:
+    settings, store = _saved_ui_settings(tmp_path)
+
+    first_config = build_agent_config(tmp_path, env={}, settings=settings, settings_store=store)
+    first_options = provider_registry.UI_MODEL_OPTIONS
+    second_config = build_agent_config(tmp_path, env={}, settings=settings, settings_store=store)
+
+    assert second_config.long_context_config == first_config.long_context_config
+    assert provider_registry.UI_MODEL_OPTIONS is first_options
+
+
+def test_catalog_change_refreshes_ui_model_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings, store = _saved_ui_settings(tmp_path)
+    build_agent_config(tmp_path, env={}, settings=settings, settings_store=store)
+    stale = provider_registry.UI_MODEL_OPTIONS
+
+    key = (UI_DEFAULT_PROVIDER, UI_DEFAULT_MODEL)
+    monkeypatch.setitem(MODEL_SPECS, key, {**MODEL_SPECS[key], "context_length": 424242})
+    build_agent_config(tmp_path, env={}, settings=settings, settings_store=store)
+
+    option = next(option for option in provider_registry.UI_MODEL_OPTIONS if (option.provider, option.model) == key)
+    assert option.context_length == 424242
+    assert provider_registry.UI_MODEL_OPTIONS is not stale
+
+
+def test_custom_endpoint_label_change_refreshes_ui_provider_options(tmp_path: Path) -> None:
+    settings, store = _saved_ui_settings(tmp_path)
+    build_agent_config(tmp_path, env={}, settings=settings, settings_store=store)
+    stale = provider_registry.UI_MODEL_OPTIONS
+
+    try:
+        build_agent_config(
+            tmp_path,
+            env={},
+            settings=settings,
+            settings_store=store,
+            overrides=CliConfigOverrides(
+                endpoint_url="https://example.invalid/v1", endpoint_api_key="fake-endpoint-key", model="m"
+            ),
+        )
+        assert provider_registry.UI_MODEL_OPTIONS is not stale
+        assert ("cli", "custom:cli") in provider_registry.ui_provider_options()
+    finally:
+        provider_registry.set_custom_provider_labels({})
+        provider_registry.ensure_ui_model_options()
