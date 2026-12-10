@@ -123,6 +123,8 @@ def test_pre_231_git_emulator_resolves_repo_subdir_and_worktree(
 def test_malformed_or_echoed_rev_parse_output_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdout: str
 ) -> None:
+    (tmp_path / ".git").mkdir()
+
     def fake_run(command: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         del args, kwargs
         return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
@@ -150,6 +152,7 @@ def test_git_common_dir_falls_back_to_git_dir_when_flag_is_echoed(
     repo = tmp_path / "repo"
     target = repo.joinpath(*subdir_parts)
     target.mkdir(parents=True)
+    (repo / ".git").mkdir()
     seen_flags: list[str] = []
 
     def fake_run(command: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -181,6 +184,8 @@ def test_git_common_dir_returns_none_when_fallback_echoes_or_fails(
     git_dir_returncode: int,
     git_dir_stdout: str,
 ) -> None:
+    (tmp_path / ".git").mkdir()
+
     def fake_run(command: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         del args, kwargs
         if command[-1] == "--git-common-dir":
@@ -200,6 +205,7 @@ def test_real_git_layouts_resolve_canonical_paths_and_identities(tmp_path: Path)
     repo_link = tmp_path / "repo-link"
     subdir_link = tmp_path / "subdir-link"
     bare = tmp_path / "bare.git"
+    bare_subdir = bare / "nested"
     outside = tmp_path / "outside"
 
     _init_repo_with_commit(repo)
@@ -209,6 +215,7 @@ def test_real_git_layouts_resolve_canonical_paths_and_identities(tmp_path: Path)
     repo_link.symlink_to(repo, target_is_directory=True)
     subdir_link.symlink_to(subdir, target_is_directory=True)
     subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True, env=git_env())
+    bare_subdir.mkdir()
     outside.mkdir()
 
     expected_common = (repo / ".git").resolve()
@@ -223,6 +230,9 @@ def test_real_git_layouts_resolve_canonical_paths_and_identities(tmp_path: Path)
 
     assert resolve_git_common_dir(bare) == bare.resolve()
     assert resolve_git_worktree_root(bare) is None
+    # Git discovers a bare repository from any directory inside it, not only its root.
+    assert resolve_git_common_dir(bare_subdir) == bare.resolve()
+    assert resolve_project_identity(bare_subdir).identity == resolve_project_identity(bare).identity
 
     assert resolve_git_common_dir(outside) is None
     assert resolve_git_worktree_root(outside) is None
@@ -242,6 +252,8 @@ def test_real_git_layouts_resolve_canonical_paths_and_identities(tmp_path: Path)
     ],
 )
 def test_subprocess_errors_return_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    (tmp_path / ".git").mkdir()
+
     def fail(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         del args, kwargs
         raise error
@@ -250,3 +262,15 @@ def test_subprocess_errors_return_none(tmp_path: Path, monkeypatch: pytest.Monke
 
     assert resolve_git_common_dir(tmp_path) is None
     assert resolve_git_worktree_root(tmp_path) is None
+
+
+def test_non_repository_path_does_not_spawn_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        del args, kwargs
+        raise AssertionError("git must not run for a directory that cannot be a repository")
+
+    monkeypatch.setattr("kolega_code.memory.identity.run_subprocess", fail)
+
+    assert resolve_git_common_dir(tmp_path) is None
+    assert resolve_git_worktree_root(tmp_path) is None
+    assert resolve_project_identity(tmp_path).kind == "path"
