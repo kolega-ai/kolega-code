@@ -1,5 +1,9 @@
 """Unit tests for the diff/head preview builders (kolega_code.agent.tool_backend.edit_preview)."""
 
+import threading
+
+import pytest
+
 from kolega_code.agent.tool_backend import edit_preview as ep
 
 
@@ -96,6 +100,24 @@ class TestBuildDiffPreview:
         assert small is not None
         assert small["kind"] == "diff"
         assert len(small["lines"]) > 25
+
+    @pytest.mark.asyncio
+    async def test_async_builder_matches_sync_on_a_worker_thread(self, monkeypatch):
+        old = "def f():\n    return 1\n"
+        new = "def f():\n    return 2\n"
+        expected = ep.build_diff_preview(old, new, "m.py")
+        threads = []
+        original = ep.build_diff_preview
+
+        def recording(*args, **kwargs):
+            threads.append(threading.current_thread())
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(ep, "build_diff_preview", recording)
+        result = await ep.build_diff_preview_async(old, new, "m.py")
+
+        assert result == expected
+        assert threads and threads[0] is not threading.main_thread()
 
 
 class TestBuildHeadPreview:

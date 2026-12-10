@@ -21,6 +21,7 @@ The builders return ``None`` when there is nothing worth showing (no-op edit, bi
 content, empty file), in which case no preview event should be sent.
 """
 
+import asyncio
 import os
 from typing import Optional
 
@@ -179,3 +180,22 @@ def build_diff_preview(
         "adds": adds,
         "dels": dels,
     }
+
+
+async def build_diff_preview_async(
+    old: str, new: str, path: str, *, max_lines: int | None = None, head_max_lines: int | None = None
+) -> Optional[dict]:
+    """``build_diff_preview`` on a worker thread.
+
+    ``difflib`` is quadratic in the number of changed lines, so a large rewrite
+    blocks its caller for seconds; every tool that renders a preview runs on the
+    event loop that also drives the UI.
+    """
+    return await asyncio.to_thread(
+        build_diff_preview,
+        old,
+        new,
+        path,
+        max_lines=max_lines,
+        head_max_lines=head_max_lines,
+    )

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 from .base_tool import BaseTool
 from .codex_patch import PatchOperation, apply_update_chunks, parse_codex_patch
-from .edit_preview import build_diff_preview, build_head_preview
+from .edit_preview import build_diff_preview_async, build_head_preview
 from .hashline_v2 import apply_hashline_edits, parse_edits
 
 if TYPE_CHECKING:
@@ -150,7 +150,7 @@ class EditTool(BaseTool):
             mutate=_write,
         )
         preview = (
-            build_diff_preview(original_content, updated_content, path)
+            await build_diff_preview_async(original_content, updated_content, path)
             if original_content is not None
             else build_head_preview(updated_content, path)
         )
@@ -196,7 +196,7 @@ class EditTool(BaseTool):
             mutate=_write,
         )
         preview = (
-            build_diff_preview(original_content, content, path)
+            await build_diff_preview_async(original_content, content, path)
             if original_content is not None
             else build_head_preview(content, path)
         )
@@ -293,7 +293,7 @@ class EditTool(BaseTool):
             )
 
             preview = (
-                build_diff_preview(old_content, content, path)
+                await build_diff_preview_async(old_content, content, path)
                 if old_content is not None
                 else build_head_preview(content, path)
             )
@@ -363,7 +363,7 @@ class EditTool(BaseTool):
             )
             if original is not None:
                 await self.send_edit_preview(
-                    build_diff_preview(original, "", source),
+                    await build_diff_preview_async(original, "", source),
                     tool_call_id=getattr(self.caller, "current_tool_execution_id", None),
                     tool_name="edit",
                 )
@@ -427,7 +427,7 @@ class EditTool(BaseTool):
 
         if destination is not None:
             await self.send_edit_preview(
-                build_diff_preview(original or "", "", source),
+                await build_diff_preview_async(original or "", "", source),
                 tool_call_id=getattr(self.caller, "current_tool_execution_id", None),
                 tool_name="edit",
             )
@@ -446,7 +446,7 @@ class EditTool(BaseTool):
             result = f"Created {source}"
         else:
             await self.send_edit_preview(
-                build_diff_preview(original, updated, source),
+                await build_diff_preview_async(original, updated, source),
                 tool_call_id=getattr(self.caller, "current_tool_execution_id", None),
                 tool_name="edit",
             )
@@ -560,11 +560,11 @@ class EditTool(BaseTool):
             old = initial.get(path)
             new = working[path]
             if new is None:
-                preview = build_diff_preview(old or "", "", path)
+                preview = await build_diff_preview_async(old or "", "", path)
             elif old is None:
                 preview = build_head_preview(new, path)
             else:
-                preview = build_diff_preview(old, new, path)
+                preview = await build_diff_preview_async(old, new, path)
             await self.send_edit_preview(
                 preview,
                 tool_call_id=getattr(self.caller, "current_tool_execution_id", None),
@@ -669,7 +669,7 @@ class EditTool(BaseTool):
             )
 
             await self.send_edit_preview(
-                build_diff_preview(original_content, normalized_updated, path),
+                await build_diff_preview_async(original_content, normalized_updated, path),
                 tool_call_id=getattr(self.caller, "current_tool_execution_id", None),
                 tool_name=tool_name,
             )

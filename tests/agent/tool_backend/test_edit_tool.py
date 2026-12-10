@@ -1,11 +1,13 @@
 import asyncio
 from pathlib import Path
+import threading
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import uuid
 
 from kolega_code.config import AgentConfig, ModelConfig, ModelProvider, RateLimitConfig
+from kolega_code.agent.tool_backend import edit_preview
 from kolega_code.agent.tool_backend.edit_tool import EditTool
 from kolega_code.sandbox.filesystem import SandboxFileSystem
 from kolega_code.services.file_system import LocalFileSystem
@@ -469,6 +471,22 @@ class TestWriteTool:
         assert content["tool_name"] == "write"
         assert content["kind"] == "diff"
         assert content["path"] == "m.py"
+
+    async def test_write_builds_the_diff_preview_off_the_event_loop(self, edit_tool, project_path, monkeypatch):
+        """A large rewrite must not run difflib on the Textual event loop."""
+        (project_path / "m.py").write_text("x = 1\n")
+        threads = []
+        original = edit_preview.build_diff_preview
+
+        def recording(*args, **kwargs):
+            threads.append(threading.current_thread())
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(edit_preview, "build_diff_preview", recording)
+        await edit_tool.write("m.py", "x = 2\n")
+
+        assert threads
+        assert all(thread is not threading.main_thread() for thread in threads)
 
     async def test_write_overwrite_preserves_dominant_line_endings(self, edit_tool, project_path):
         """write overwrite adopts the file's dominant line ending; new files stay LF."""
