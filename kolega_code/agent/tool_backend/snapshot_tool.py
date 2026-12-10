@@ -7,7 +7,7 @@ from kolega_code.services.snapshots import PendingAction, SnapshotError, Snapsho
 from kolega_code.tools import ToolError
 
 from .base_tool import BaseTool
-from .edit_preview import build_diff_preview
+from .edit_preview import build_diff_preview_async
 
 if TYPE_CHECKING:
     from kolega_code.services.lsp.edits import WorkspaceEditResult
@@ -139,7 +139,7 @@ class SnapshotTool(BaseTool):
             if change.old_text == change.new_text:
                 continue
             await self.send_edit_preview(
-                build_diff_preview(change.old_text, change.new_text, change.path),
+                await build_diff_preview_async(change.old_text, change.new_text, change.path),
                 tool_call_id=getattr(self.caller, "current_tool_execution_id", None) or action.tool_call_id,
                 tool_name="resolve",
             )

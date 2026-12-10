@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 from urllib.parse import unquote, urlparse
 
 from .base_tool import BaseTool
-from .edit_preview import build_diff_preview
+from .edit_preview import build_diff_preview_async
 from kolega_code.services.lsp import LspManager, format_diagnostics, format_no_diagnostics
 from kolega_code.services.lsp.edits import WorkspaceEditApplier, WorkspaceEditError, WorkspaceEditResult
 
@@ -928,7 +928,7 @@ class LspEditTool(BaseTool):
                     workspace_edit=edit,
                     touched_paths=preview.touched_paths,
                     summaries=preview.summaries,
-                    previews=self._preview_payloads(preview),
+                    previews=await self._preview_payloads(preview),
                 )
                 lines.append(f'Pending action: `{pending.action_id}`. Use resolve(decision="apply") to apply it.')
             else:
@@ -946,19 +946,19 @@ class LspEditTool(BaseTool):
         return WorkspaceEditApplier(self.project_path, self.filesystem).preview(edit)
 
     async def _send_previews(self, result: WorkspaceEditResult, operation: str) -> None:
-        for preview in self._preview_payloads(result):
+        for preview in await self._preview_payloads(result):
             await self.send_edit_preview(
                 preview,
                 tool_call_id=getattr(self.caller, "current_tool_execution_id", None),
                 tool_name="lsp_edit",
             )
 
-    def _preview_payloads(self, result: WorkspaceEditResult) -> list[dict[str, Any]]:
+    async def _preview_payloads(self, result: WorkspaceEditResult) -> list[dict[str, Any]]:
         previews: list[dict[str, Any]] = []
         for change in result.text_changes:
             if change.old_text == change.new_text:
                 continue
-            preview = build_diff_preview(change.old_text, change.new_text, change.path)
+            preview = await build_diff_preview_async(change.old_text, change.new_text, change.path)
             if preview:
                 previews.append(preview)
         return previews
