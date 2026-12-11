@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Generator, Iterator
 
 import pytest
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from kolega_code.events import AgentEvent, ArtifactRef, KnownEventType
 from kolega_code.session.inmemory import InMemoryArtifactStore
@@ -612,3 +613,13 @@ async def test_clicking_an_agent_narrows_the_transcript_to_its_own_work(workflow
         "Classify",
         "completed",
     ]
+
+
+async def test_playwright_errors_still_name_the_api_call() -> None:
+    """The suite's cheaper stack capture must preserve Playwright's error prefix."""
+    async with player_page() as page:
+        await page.set_content("<button>ok</button>")
+        with pytest.raises(PlaywrightTimeoutError) as failure:
+            await page.locator("#missing").click(timeout=100)
+
+    assert str(failure.value).startswith("Locator.click: Timeout")
