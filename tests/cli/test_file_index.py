@@ -193,6 +193,16 @@ def test_fuzzy_score_subsequence_matches() -> None:
     assert fuzzy_score("apppy", "kolega_code/cli/app.py") is not None
 
 
+def test_fuzzy_score_masks_only_characters_that_cannot_match() -> None:
+    # The character-mask prefilter rejects absent characters but must leave
+    # repeated characters, case folding, and non-ASCII paths to the real scan.
+    assert fuzzy_score("mmain", "src/main.py") is None  # only one "m"
+    assert fuzzy_score("appp", "kolega_code/cli/app.py") is not None  # three "p"s
+    assert fuzzy_score("apppp", "kolega_code/cli/app.py") is None  # only three "p"s
+    assert fuzzy_score("sm", "Src/Main.py") is not None  # mask is built from lowercase
+    assert fuzzy_score("smin", "src/máin.py") is not None  # non-ASCII in the path
+
+
 def test_search_dense_basename_match_beats_scattered_path_match(tmp_path: Path) -> None:
     (tmp_path / "cli").mkdir()
     (tmp_path / "agent").mkdir()
