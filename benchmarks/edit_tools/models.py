@@ -445,10 +445,3 @@ class TrialRecord(BaseModel):
     @property
     def scored(self) -> bool:
         return self.status in {"passed", "failed"}
-
-
-def load_yaml_model(path: Path, model_type: type[BaseModel]) -> BaseModel:
-    import yaml
-
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return model_type.model_validate(raw)
