@@ -21,6 +21,12 @@ import pytest
 import pytest_asyncio
 from playwright.async_api import Browser, Page, ViewportSize, async_playwright
 
+from . import _playwright_fast_stacks
+
+# Player tests make hundreds of Playwright calls per page; stop each one paying
+# `inspect.stack` for its own error message.
+_playwright_fast_stacks.install()
+
 _BROWSER: Browser | None = None
 
 
