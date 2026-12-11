@@ -217,7 +217,7 @@ def fuzzy_score(query: str, path: str) -> Optional[float]:
         return -float(path.count("/"))
 
     q = query.lower()
-    p, basename_start, penalty = _folded_path(path)
+    p, basename_start, penalty, path_mask = _folded_path(path)
 
     # Substring matches outrank scattered subsequences.
     idx = p.find(q)
@@ -228,6 +228,13 @@ def fuzzy_score(query: str, path: str) -> Optional[float]:
         if idx == 0 or p[idx - 1] in "/._-":
             score += 25.0
         return score - penalty
+
+    # Every character of a subsequence must occur in the path, so one bitwise
+    # comparison rejects a path that cannot match before the scan walks the
+    # query for every indexed path.
+    query_mask = _query_char_mask(q)
+    if query_mask and path_mask & query_mask != query_mask:
+        return None
 
     # Subsequence match: try a basename-anchored scan too, so dense matches in
     # the filename beat scattered matches that start in the directory part.
@@ -242,17 +249,45 @@ def fuzzy_score(query: str, path: str) -> Optional[float]:
     return max(full, anchored) - penalty
 
 
-@lru_cache(maxsize=8192)
-def _folded_path(path: str) -> tuple[str, int, float]:
-    """Case-folded path, basename offset, and depth penalty, memoized per path.
+def _ascii_char_mask(text: str) -> int:
+    """A bit per ASCII character in ``text``; non-ASCII characters are ignored."""
+    mask = 0
+    for ch in text:
+        code = ord(ch)
+        if code < 128:
+            mask |= 1 << code
+    return mask
+
+
+@lru_cache(maxsize=256)
+def _query_char_mask(query: str) -> int:
+    """The query's character mask, or 0 when a non-ASCII character disables it."""
+    mask = 0
+    for ch in query:
+        code = ord(ch)
+        if code >= 128:
+            return 0
+        mask |= 1 << code
+    return mask
+
+
+@lru_cache(maxsize=32768)
+def _folded_path(path: str) -> tuple[str, int, float, int]:
+    """Case-folded path, basename offset, depth penalty, and ASCII character mask.
 
     ``fuzzy_score`` runs for every indexed path on every keystroke, and the index
     is bounded (``MAX_FILES``), so folding each path once keeps a keystroke from
-    re-lowercasing the same snapshot. The bound must exceed ``MAX_FILES`` for one
-    full scan to stay warm.
+    re-lowercasing the same snapshot. The bound leaves headroom above
+    ``MAX_FILES`` because a miss now also rebuilds the character mask used to
+    reject subsequences that cannot match.
     """
     lowered = path.lower()
-    return lowered, lowered.rstrip("/").rfind("/") + 1, path.count("/") * 0.5 + len(path) * 0.01
+    return (
+        lowered,
+        lowered.rstrip("/").rfind("/") + 1,
+        path.count("/") * 0.5 + len(path) * 0.01,
+        _ascii_char_mask(lowered),
+    )
 
 
 def _subsequence_score(q: str, p: str, start: int, basename_start: int) -> Optional[float]:
