@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from kolega_code.agent.tool_backend.browser_tool import BROWSER_TOOL_SCHEMAS, BrowserTool
+from kolega_code.agent.tool_backend.browser_tool import BROWSER_TOOL_SCHEMAS, MAX_FAILED_NAVIGATIONS, BrowserTool
 from kolega_code.agent.tools import ToolCollection, ToolCollectionConfig
 from kolega_code.config import AgentConfig
 from kolega_code.llm.models import ImageBlock, TextBlock, ToolDefinition
@@ -791,3 +791,104 @@ class TestBrowserTakeScreenshotFilename:
         assert isinstance(sbx_blocks[0], TextBlock)
         assert sbx_blocks[0].text == "Saved to ~/shots/home.png"
         assert str(fake_home) not in next(iter(written))
+
+
+def _limited_tool(tmp_path, browser_manager, limit):
+    caller = MagicMock()
+    caller.agent_name = "browser-agent"
+    return BrowserTool(
+        project_path=tmp_path,
+        workspace_id="workspace",
+        thread_id=str(uuid.uuid4()),
+        connection_manager=AsyncMock(),
+        config=MagicMock(spec=AgentConfig),
+        caller=caller,
+        filesystem=LocalFileSystem(root_path=tmp_path),
+        browser_manager=browser_manager,
+        max_failed_navigations=limit,
+    )
+
+
+class TestFailedNavigationLimit:
+    """A browser sub-agent that cannot load a page is stopped instead of trying address after address."""
+
+    @pytest.mark.asyncio
+    async def test_navigation_is_refused_once_the_limit_is_reached(self, tmp_path, browser_manager):
+        browser_manager.navigate = AsyncMock(side_effect=RuntimeError("Page.goto: Target page has been closed"))
+        tool = _limited_tool(tmp_path, browser_manager, 2)
+
+        for url in ("http://localhost:9001/", "http://127.0.0.1:9001/"):
+            with pytest.raises(RuntimeError, match="Target page"):
+                await tool.browser_navigate(url)
+        with pytest.raises(RuntimeError, match="Navigation is disabled .* after 2 failed page loads"):
+            await tool.browser_navigate("http://127.1:9001/")
+
+        assert browser_manager.navigate.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_loads_in_between_do_not_reset_the_count(self, tmp_path, browser_manager):
+        loaded = {"session_id": "s", "url": "https://example.com/", "title": "Example", "snapshot": ""}
+        browser_manager.navigate = AsyncMock(side_effect=[RuntimeError("blocked"), loaded, RuntimeError("blocked")])
+        tool = _limited_tool(tmp_path, browser_manager, 2)
+
+        with pytest.raises(RuntimeError, match="blocked"):
+            await tool.browser_navigate("http://localhost:9001/")
+        await tool.browser_navigate("https://example.com/")
+        with pytest.raises(RuntimeError, match="blocked"):
+            await tool.browser_navigate("http://0.0.0.0:9001/")
+        with pytest.raises(RuntimeError, match="Navigation is disabled"):
+            await tool.browser_navigate("https://example.com/")
+
+    @pytest.mark.asyncio
+    async def test_new_tabs_with_a_url_count_and_other_tab_actions_do_not(self, tmp_path, browser_manager):
+        browser_manager.tabs = AsyncMock(side_effect=RuntimeError("Target page has been closed"))
+        tool = _limited_tool(tmp_path, browser_manager, 1)
+
+        with pytest.raises(RuntimeError, match="Target page"):
+            await tool.browser_tabs("list")
+        with pytest.raises(RuntimeError, match="Target page"):
+            await tool.browser_tabs("new", url="http://localhost:9001/")
+        with pytest.raises(RuntimeError, match="Navigation is disabled"):
+            await tool.browser_tabs("new", url="http://[::1]:9001/")
+        with pytest.raises(RuntimeError, match="Target page"):
+            await tool.browser_tabs("list")
+
+    @pytest.mark.asyncio
+    async def test_no_limit_unless_one_is_set(self, browser_tool, browser_manager):
+        browser_manager.navigate = AsyncMock(side_effect=RuntimeError("Page.goto: Timeout 30000ms exceeded"))
+
+        for _ in range(MAX_FAILED_NAVIGATIONS + 2):
+            with pytest.raises(RuntimeError, match="Timeout"):
+                await browser_tool.browser_navigate("https://example.com/")
+
+    def test_only_browser_only_collections_set_the_limit(self, tmp_path, browser_manager):
+        def collection(config):
+            caller = MagicMock()
+            caller.agent_name = "agent"
+            return ToolCollection(
+                project_path=tmp_path,
+                workspace_id="workspace",
+                thread_id=str(uuid.uuid4()),
+                connection_manager=AsyncMock(),
+                config=MagicMock(spec=AgentConfig),
+                caller=caller,
+                tool_config=config,
+                filesystem=LocalFileSystem(root_path=tmp_path),
+                browser_manager=browser_manager,
+            )
+
+        assert collection(ToolCollectionConfig(browser_only=True)).browser_tool.max_failed_navigations == (
+            MAX_FAILED_NAVIGATIONS
+        )
+        assert collection(ToolCollectionConfig()).browser_tool.max_failed_navigations is None
+
+    @pytest.mark.asyncio
+    async def test_remote_browser_refusal_gets_no_same_machine_hint(self, browser_tool, browser_manager):
+        browser_manager.runs_remotely = True
+        error = RuntimeError("Page.goto: net::ERR_CONNECTION_REFUSED at http://localhost:9001/")
+        browser_manager.navigate = AsyncMock(side_effect=error)
+
+        with pytest.raises(RuntimeError) as exc_info:
+            await browser_tool.browser_navigate("http://localhost:9001/")
+
+        assert exc_info.value is error

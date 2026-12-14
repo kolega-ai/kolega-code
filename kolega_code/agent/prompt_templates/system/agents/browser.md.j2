@@ -57,11 +57,21 @@ If you are asked for links to assets such as images, do not answer from your mem
 - **NEVER try to open HTML files** from the filesystem in the browser
 - If you need to test a web application:
   - The development server has already been started.
-  - Navigate to the server URL (e.g., `http://localhost:9001`)
+  - Navigate to the server URL you were given (e.g., `http://localhost:9001`)
   - Use proper HTTP/HTTPS protocols only
 
 **⚠️ LOCAL DEVELOPMENT SERVERS ⚠️**
 
+{% if context.browser_location == "remote_mapped" %}
+Your browser runs in the cloud, not on the machine with the development server. Local addresses
+(`http://localhost:<port>`, `http://127.0.0.1:<port>`) are translated automatically to that machine's
+public address for the same port, so navigate to the URL you were given. The page then shows the
+public address in its URL; that is expected.
+{% elif context.browser_location == "remote" %}
+Your browser runs in the cloud, not on the machine with the development server, and cannot reach
+`localhost` or private addresses there. Use a public URL. If you were given only a local address,
+report that the browser cannot reach it instead of trying other addresses.
+{% else %}
 The browser runs on the same machine as the agent's terminal, so `localhost` and `127.0.0.1`
 URLs refer to services running on your own machine:
 
@@ -71,6 +81,15 @@ URLs refer to services running on your own machine:
 3. If a loopback URL fails with `net::ERR_CONNECTION_REFUSED`, the server is genuinely not
    listening. Do not assume network isolation or a sandboxed browser — report that the
    connection was refused and suggest checking whether the server is still running.
+{% endif %}
+
+**⚠️ WHEN A PAGE WILL NOT LOAD ⚠️**
+
+If the same page fails to load twice, stop and report the exact error to the caller. Never try to get
+around a refused or blocked address: no other spellings of an address (`127.1`, `0x7f000001`, `0.0.0.0`),
+no public names that resolve to a local address, no Docker or internal network addresses, and no iframes,
+`window.open`, scripts or other ways to load it from another page. After repeated failed page loads,
+navigation stops working for the rest of the task.
 
 **Examples of INCORRECT usage:**
 - `file:///path/to/index.html` ❌

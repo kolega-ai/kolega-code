@@ -59,6 +59,9 @@ class PromptContext:
     model_name: str = ""
     model_supports_vision: bool = False
     available_ports: str = "9001-9999"
+    # Where the browser agent's browser runs: "local" (this machine), "remote_mapped" (cloud browser,
+    # local URLs translated to the sandbox's public address) or "remote" (cloud browser, no translation).
+    browser_location: str = "local"
     project_guidance: str = ""
     project_guidance_file: str = ""
     private_memory: str = ""

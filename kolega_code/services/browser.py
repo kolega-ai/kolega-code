@@ -16,6 +16,7 @@ from .base import BrowserManager
 
 
 _BACKENDS = {"local", "browserless", "browserstack"}
+_REMOTE_BACKENDS = {"browserless", "browserstack"}
 _BROWSERLESS_REGIONS = {"sfo", "lon", "ams"}
 _REF_PATTERN = re.compile(r"^(?:f\d+)?e\d+$")
 _CONSOLE_LEVELS = {"error": 0, "warning": 1, "info": 2, "debug": 3}
@@ -129,6 +130,10 @@ class PlaywrightBrowserManager(BrowserManager):
     def session_id(self) -> Optional[str]:
         return self._session.session_id if self._session else None
 
+    @property
+    def runs_remotely(self) -> bool:
+        return self.browser_backend in _REMOTE_BACKENDS
+
     def _default_browserless_endpoint(self) -> str:
         region = os.environ.get("BROWSERLESS_REGION", "sfo").lower()
         if region not in _BROWSERLESS_REGIONS:
@@ -193,6 +198,10 @@ class PlaywrightBrowserManager(BrowserManager):
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("Browser navigation only supports http:// and https:// URLs.")
         return normalized
+
+    async def _navigation_url(self, url: str) -> str:
+        """The URL the browser loads for ``url``."""
+        return self._normalize_url(url)
 
     async def _connect(self, playwright: Any) -> Any:
         if self.browser_backend == "browserstack":
@@ -462,13 +471,14 @@ class PlaywrightBrowserManager(BrowserManager):
         return result
 
     async def navigate(self, url: str) -> dict[str, Any]:
+        target = await self._navigation_url(url)
         session = await self._ensure_session()
         self._assert_no_modal(session)
         page = self._current_page(session)
         state = self._page_state(session, page)
         state.console_recent.clear()
         state.network.clear()
-        await page.goto(self._normalize_url(url), wait_until="domcontentloaded", timeout=self.navigation_timeout)
+        await page.goto(target, wait_until="domcontentloaded", timeout=self.navigation_timeout)
         return await self._state_result(session)
 
     async def snapshot(self, target: Optional[str] = None, depth: Optional[int] = None) -> dict[str, Any]:
@@ -716,19 +726,18 @@ class PlaywrightBrowserManager(BrowserManager):
     async def tabs(self, action: str, *, index: Optional[int] = None, url: Optional[str] = None) -> dict[str, Any]:
         if action not in {"list", "new", "close", "select"}:
             raise ValueError("action must be list, new, close, or select.")
+        target = await self._navigation_url(url) if action == "new" and url else None
         session = await self._ensure_session()
         self._assert_no_modal(session)
         pages = self._open_pages(session)
         if action == "new":
             page = await session.context.new_page()
             self._attach_page(session, page, make_current=True)
-            if url:
+            if target:
                 state = self._page_state(session, page)
                 state.console_recent.clear()
                 state.network.clear()
-                await page.goto(
-                    self._normalize_url(url), wait_until="domcontentloaded", timeout=self.navigation_timeout
-                )
+                await page.goto(target, wait_until="domcontentloaded", timeout=self.navigation_timeout)
         elif action in {"close", "select"}:
             if action == "select" and index is None:
                 raise ValueError("index is required when selecting a tab.")

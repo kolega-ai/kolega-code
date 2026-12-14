@@ -211,6 +211,25 @@ class TestPromptProvider:
         assert "URL Navigation Guidelines" in prompt
 
     @pytest.mark.parametrize(
+        "location, present, absent",
+        [
+            ("local", "runs on the same machine as the agent's terminal", "runs in the cloud"),
+            ("remote_mapped", "translated automatically", "same machine as the agent's terminal"),
+            ("remote", "cannot reach\n`localhost`", "translated automatically"),
+        ],
+    )
+    def test_browser_prompt_describes_where_the_browser_runs(
+        self, prompt_provider, prompt_context, location, present, absent
+    ):
+        prompt = prompt_provider.get_system_prompt(
+            agent_type=AgentType.BROWSER, context=replace(prompt_context, browser_location=location)
+        )
+
+        assert present in prompt
+        assert absent not in prompt
+        assert "Never try to get\naround a refused or blocked address" in prompt
+
+    @pytest.mark.parametrize(
         "agent_type, mode",
         [
             (AgentType.CODER, AgentMode.CLI),
