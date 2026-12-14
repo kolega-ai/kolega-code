@@ -134,6 +134,16 @@ class BrowserManager(ABC):
     # a fixed subset advertise model-facing tool names here.
     supported_tools: frozenset[str] | None = None
 
+    @property
+    def runs_remotely(self) -> bool:
+        """True when the browser runs on another machine and cannot reach this machine's localhost."""
+        return False
+
+    @property
+    def maps_local_urls(self) -> bool:
+        """True when local addresses are translated to ones the remote browser can reach."""
+        return False
+
     @abstractmethod
     async def navigate(self, url: str) -> Dict[str, Any]: ...
 

@@ -150,6 +150,13 @@ class QueuedUserInput:
     origin: Optional[Dict[str, Any]] = None
 
 
+def _browser_location(browser_manager: Any) -> str:
+    # ``is True``: host apps and tests pass managers whose missing attributes are truthy mocks.
+    if getattr(browser_manager, "runs_remotely", False) is not True:
+        return "local"
+    return "remote_mapped" if getattr(browser_manager, "maps_local_urls", False) is True else "remote"
+
+
 def _image_payloads(blocks: List[Any]) -> List[Tuple[str, str]]:
     """``(media_type, base64_data)`` for the base64 images among ``blocks``.
 
@@ -1013,6 +1020,7 @@ class BaseAgent(LogMixin):
             model_name=self.primary_model_config.model,
             model_supports_vision=self.supports_vision,
             available_ports=self.available_ports,
+            browser_location=_browser_location(self.browser_manager),
             project_guidance=project_guidance,
             project_guidance_file=project_guidance_file,
             kolega_md=project_guidance,

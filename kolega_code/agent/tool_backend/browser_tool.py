@@ -41,6 +41,13 @@ _LOOPBACK_REFUSED_HINT = (
     "confirm it answers with curl, then retry."
 )
 
+# A browser sub-agent that cannot load a page should report back, not work through other addresses.
+MAX_FAILED_NAVIGATIONS = 6
+_NAVIGATION_LIMIT_MESSAGE = (
+    "Navigation is disabled for the rest of this task after {count} failed page loads. Do not try other "
+    "addresses; report the errors you saw to the caller."
+)
+
 
 def _is_loopback_url(url: str) -> bool:
     candidate = url.strip()
@@ -399,6 +406,7 @@ class BrowserTool(BaseTool):
         caller,
         filesystem=None,
         browser_manager=None,
+        max_failed_navigations: Optional[int] = None,
     ) -> None:
         super().__init__(
             project_path,
@@ -412,6 +420,18 @@ class BrowserTool(BaseTool):
         )
         if self.browser_manager is None:
             self.browser_manager = PlaywrightBrowserManager()
+        self.max_failed_navigations = max_failed_navigations
+        self._failed_navigations = 0
+
+    def _check_navigation_allowed(self) -> None:
+        if self.max_failed_navigations is not None and self._failed_navigations >= self.max_failed_navigations:
+            raise RuntimeError(_NAVIGATION_LIMIT_MESSAGE.format(count=self._failed_navigations))
+
+    def _navigation_failed(self, url: Optional[str], exc: Exception) -> Exception:
+        self._failed_navigations += 1
+        if getattr(self.browser_manager, "runs_remotely", False) is True:
+            return exc
+        return _augment_loopback_refused(url, exc)
 
     async def _broadcast_launched(self, previous_session_id: Optional[str], result: dict[str, Any]) -> None:
         session_id = result.get("session_id")
@@ -480,11 +500,12 @@ class BrowserTool(BaseTool):
         return payloads
 
     async def browser_navigate(self, url: str) -> str:
+        self._check_navigation_allowed()
         previous = self.browser_manager.session_id
         try:
             result = await self.browser_manager.navigate(url)
         except Exception as exc:
-            raise _augment_loopback_refused(url, exc) from exc
+            raise self._navigation_failed(url, exc) from exc
         await self._broadcast_launched(previous, result)
         return self._format_page(result)
 
@@ -594,11 +615,15 @@ class BrowserTool(BaseTool):
         if action in {"list", "new"}:
             index = None
         url = _text_or_none(url) if action == "new" else None
+        if url:
+            self._check_navigation_allowed()
         previous = self.browser_manager.session_id
         try:
             result = await self.browser_manager.tabs(action, index=index, url=url)
         except Exception as exc:
-            raise _augment_loopback_refused(url if action == "new" else None, exc) from exc
+            if not url:
+                raise
+            raise self._navigation_failed(url, exc) from exc
         await self._broadcast_launched(previous, result)
         lines = ["## Open tabs"]
         for tab in result["tabs"]:

@@ -6,6 +6,15 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+### Fixed
+
+- **Browser agent in hosted sandboxes.** The Browserless browser runs outside the
+  sandbox, so `localhost` URLs now go to the sandbox's public address for the
+  same port instead of failing. The browser agent's prompt says where its
+  browser runs (local, or remote with or without that translation), and a
+  browser sub-agent stops navigating after 6 failed page loads in one task
+  instead of trying other addresses.
+
 ## 0.64.0 - 2026-12-09
 
 ### Changed

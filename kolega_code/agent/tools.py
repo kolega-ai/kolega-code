@@ -500,7 +500,7 @@ class ToolCollection(LogMixin):
         from kolega_code.services.lsp import LspConfig as _LspConfig, LspManager
         from kolega_code.services.snapshots import SnapshotService
         from .tool_backend.agent_tool import AgentTool
-        from .tool_backend.browser_tool import BrowserTool
+        from .tool_backend.browser_tool import MAX_FAILED_NAVIGATIONS, BrowserTool
         from .tool_backend.build_tool import BuildTool
         from .tool_backend.image_generation_tool import ImageGenerationTool
         from .tool_backend.edit_tool import EditTool
@@ -668,6 +668,7 @@ class ToolCollection(LogMixin):
             self.caller,
             self.filesystem,
             browser_manager=self.browser_manager,
+            max_failed_navigations=MAX_FAILED_NAVIGATIONS if self.tool_config.browser_only else None,
         )
 
         self.build_tool = BuildTool(
