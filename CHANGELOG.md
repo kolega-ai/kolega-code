@@ -6,6 +6,16 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+## 0.64.1 - 2026-12-14
+
+### Changed
+
+- **Tinker catalog refresh.** Updated Tinker model pricing and metadata against
+  the 2026-12-10 snapshot.
+- **Smoother edits on large files.** Transcript previews for file edits are now
+  built off the TUI event loop, so rewriting a large file no longer freezes the
+  interface while the diff is computed.
+
 ### Fixed
 
 - **Browser agent in hosted sandboxes.** The Browserless browser runs outside the
