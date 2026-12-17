@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import re
 import threading
 import zipfile
 from concurrent.futures import CancelledError as ExportCancelledError
@@ -180,7 +181,14 @@ async def test_bug_export_summary_runs_in_the_export_thread(
         assert len(threads) == 2 and threads[0] == threads[1] != main_thread
         [bundle] = app._diag.dir.glob("bug-*.zip")
         with zipfile.ZipFile(bundle) as archive:
-            assert b"1 loop stall(s), 1 LLM error(s)" in archive.read("summary.md")
+            summary_text = archive.read("summary.md").decode()
+        counts = re.search(r"This session: (\d+) loop stall\(s\), (\d+) LLM error\(s\) recorded", summary_text)
+        assert counts is not None
+        stalls, errors = (int(value) for value in counts.groups())
+        # The app's own watchdog can record a real stall while /bug builds the
+        # bundle on a loaded runner, so the synthetic stall is a lower bound.
+        assert stalls >= 1
+        assert errors == 1
 
 
 @pytest.mark.asyncio
