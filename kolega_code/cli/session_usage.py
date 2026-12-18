@@ -36,6 +36,13 @@ _TOKEN_SUM_FIELDS = (
     "cache_write_input_tokens",
     "reasoning_output_tokens",
 )
+_OUTCOMES: dict[str, str] = {
+    "responded": "responses",
+    "failed": "failed",
+    "cancelled": "failed",
+    "open": "open",
+    "abandoned": "abandoned",
+}
 
 
 CloseStatus = Literal["pending", "committed", "not_committed", "unknown"]
@@ -580,12 +587,16 @@ def _state(value: Any, default: str = "open") -> str:
 
 
 def _identity(payload: dict[str, Any]) -> Optional[tuple[str, str]]:
+    request_id = payload.get("request_id")
+    run_id = payload.get("run_id")
+    if isinstance(request_id, str) and request_id and isinstance(run_id, str) and run_id:
+        return run_id, request_id
     message = payload.get("message")
     metadata = message.get("usage_metadata") if isinstance(message, dict) else None
     call = metadata.get("llm_call") if isinstance(metadata, dict) else None
     call = call if isinstance(call, dict) else {}
-    request_id = payload.get("request_id") or payload.get("llm_call_id") or call.get("llm_call_id")
-    run_id = payload.get("run_id") or call.get("run_id") or ""
+    request_id = request_id or payload.get("llm_call_id") or call.get("llm_call_id")
+    run_id = run_id or call.get("run_id") or ""
     if not isinstance(request_id, str) or not request_id or not isinstance(run_id, str):
         return None
     return run_id, request_id
@@ -652,14 +663,41 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
     malformed = 0
     fact_types = (LLM_REQUEST_STARTED_EVENT, LLM_REQUEST_SETTLED_EVENT, LLM_USAGE_OBSERVED_EVENT)
     fact_turns: set[tuple[str, Optional[str]]] = set()
-    for event in event_list:
+    identities: list[Optional[tuple[str, str]]] = [None] * len(event_list)
+    call_runs: dict[str, set[str]] = {}
+    turn_events: list[tuple[str, Optional[tuple[str, str]]]] = []
+    legacy_candidates: list[tuple[int, SessionEvent]] = []
+    legacy_types = (LLM_MESSAGE_EVENT, LLM_REQUEST_FAILED_EVENT, "assistant.message")
+    for index, event in enumerate(event_list):
         payload = event.payload
-        if event.event_type in (LLM_RUN_STARTED_EVENT, LLM_RUN_FINISHED_EVENT):
+        event_type = event.event_type
+        key = None
+        if "request_id" in payload or "llm_call_id" in payload or "message" in payload:
+            request_id_value = payload.get("request_id")
+            run_id_value = payload.get("run_id")
+            if (
+                isinstance(request_id_value, str)
+                and request_id_value
+                and isinstance(run_id_value, str)
+                and run_id_value
+            ):
+                key = (run_id_value, request_id_value)
+            else:
+                key = _identity(payload)
+            identities[index] = key
+            if key is not None and key[0]:
+                runs_for_call = call_runs.get(key[1])
+                if runs_for_call is None:
+                    runs_for_call = set()
+                    call_runs[key[1]] = runs_for_call
+                runs_for_call.add(key[0])
+        if event_type in (LLM_RUN_STARTED_EVENT, LLM_RUN_FINISHED_EVENT):
             boundary = _boundary(payload)
+            turn_events.append((event_type, boundary))
             if boundary is None:
                 malformed += 1
                 continue
-            if event.event_type == LLM_RUN_FINISHED_EVENT:
+            if event_type == LLM_RUN_FINISHED_EVENT:
                 run_counts = payload.get("counts")
                 expected = run_counts.get("requests") if isinstance(run_counts, dict) else None
                 failures = payload.get("persist_failures", 0)
@@ -668,21 +706,27 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
                     continue
                 finish_failures[boundary] = max(finish_failures.get(boundary, 0), failures)
                 finish_expected[boundary] = max(finish_expected.get(boundary, 0), expected)
-            target = runs if event.event_type == LLM_RUN_STARTED_EVENT else finished
+            target = runs if event_type == LLM_RUN_STARTED_EVENT else finished
             if boundary in target and target[boundary] != payload:
                 conflicts.add(boundary)
             target.setdefault(boundary, payload)
-        elif event.event_type in fact_types:
-            key = _identity(payload)
+        elif event_type in fact_types:
             boundary = _boundary(payload)
             revision = _revision(payload)
             if key is None or boundary is None or revision < 0:
                 malformed += 1
                 continue
-            boundary_facts.setdefault(boundary, set()).add(key)
+            boundary_identities = boundary_facts.get(boundary)
+            if boundary_identities is None:
+                boundary_identities = set()
+                boundary_facts[boundary] = boundary_identities
+            boundary_identities.add(key)
             fact_turns.add((event.epoch_id, event.turn_id))
-            request = facts.setdefault(key, _FoldedRequest(payload))
-            if event.event_type == LLM_REQUEST_SETTLED_EVENT and not request.terminal:
+            request = facts.get(key)
+            if request is None:
+                request = _FoldedRequest(payload)
+                facts[key] = request
+            if event_type == LLM_REQUEST_SETTLED_EVENT and not request.terminal:
                 request.state = _state(payload.get("state"), "abandoned")
                 if request.state == "open" or payload.get("state") not in (
                     "responded",
@@ -698,6 +742,10 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
                     request.payload = {**request.payload, "observation": None}
                 request.payload = {**request.payload, **payload}
                 request.revision = revision
+        elif event_type == "turn.started":
+            turn_events.append((event_type, None))
+        if event_type in legacy_types:
+            legacy_candidates.append((index, event))
 
     counts = {
         name: 0
@@ -725,95 +773,101 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
     credits: dict[str, dict[str, Any]] = {}
     cost_counts = {"reported": 0, "estimated": 0, "missing": 0, "partial": 0}
 
-    def fold_cost(
-        payload: dict[str, Any],
-        cost_counts: dict[str, int],
-        money: dict[str, dict[str, Any]],
-        credits: dict[str, dict[str, Any]],
-    ) -> None:
+    def fold_cost(payload: dict[str, Any], row: dict[str, Any]) -> None:
         cost = payload.get("cost")
         if not isinstance(cost, dict):
             observation = payload.get("observation")
             cost = observation.get("cost") if isinstance(observation, dict) else None
+        targets = (
+            (cost_counts, money, credits),
+            (row["cost_counts"], row["money"], row["credits"]),
+        )
         if not isinstance(cost, dict):
-            cost_counts["missing"] += 1
+            for cost_counts_target, _, _ in targets:
+                cost_counts_target["missing"] += 1
             return
         source = cost.get("source")
         amount = _amount(cost.get("amount"))
         subtotal_only = amount is None and source == "estimated"
         if subtotal_only:
             amount = _amount(cost.get("known_subtotal"))
-        denomination = cost.get("currency") or cost.get("denomination")
+        currency = cost.get("currency")
+        cost_denomination = cost.get("denomination")
+        denomination = currency or cost_denomination
         if (
             source not in ("provider_reported", "estimated")
             or amount is None
             or not isinstance(denomination, str)
             or not denomination
         ):
-            cost_counts["missing"] += 1
+            for cost_counts_target, _, _ in targets:
+                cost_counts_target["missing"] += 1
             return
         non_monetary = bool(
             cost.get("kind") in ("credits", "credit")
             or cost.get("unit") in ("credits", "credit")
             or cost.get("denomination_kind") in ("credits", "credit")
-            or cost.get("denomination") in ("credits", "credit", "provider_credits")
-            or not cost.get("currency")
+            or cost_denomination in ("credits", "credit", "provider_credits")
+            or not currency
             or denomination.lower() in ("credits", "credit")
         )
-        if non_monetary and isinstance(cost.get("denomination"), str):
-            denomination = cost["denomination"]
-        target = credits if non_monetary else money
-        row = target.setdefault(
-            denomination,
-            {
-                "reported": Decimal(0),
-                "estimated": Decimal(0),
-                "requests": 0,
-                "reported_requests": 0,
-                "estimated_requests": 0,
-            },
-        )
-        row["reported" if source == "provider_reported" else "estimated"] += amount
-        row["requests"] += 1
-        row["reported_requests" if source == "provider_reported" else "estimated_requests"] += 1
-        token_subtotal = _amount(cost.get("token_cost_subtotal"))
-        if token_subtotal is not None:
-            row["token_cost_subtotal"] = row.get("token_cost_subtotal", Decimal(0)) + token_subtotal
-        cost_counts["reported" if source == "provider_reported" else "estimated"] += 1
-        if (
+        if non_monetary and isinstance(cost_denomination, str):
+            denomination = cost_denomination
+        raw_subtotal = cost.get("token_cost_subtotal")
+        token_subtotal = _amount(raw_subtotal) if raw_subtotal is not None else None
+        partial_cost = (
             subtotal_only
             or cost.get("complete") is not True
             or cost.get("missing_components")
             or cost.get("unavailable_reasons")
-        ):
-            cost_counts["partial"] += 1
+        )
+        source_key = "reported" if source == "provider_reported" else "estimated"
+        requests_key = "reported_requests" if source == "provider_reported" else "estimated_requests"
+        for cost_counts_target, money_target, credits_target in targets:
+            target = credits_target if non_monetary else money_target
+            cost_row = target.get(denomination)
+            if cost_row is None:
+                cost_row = {
+                    "reported": Decimal(0),
+                    "estimated": Decimal(0),
+                    "requests": 0,
+                    "reported_requests": 0,
+                    "estimated_requests": 0,
+                }
+                target[denomination] = cost_row
+            cost_row[source_key] += amount
+            cost_row["requests"] += 1
+            cost_row[requests_key] += 1
+            if token_subtotal is not None:
+                cost_row["token_cost_subtotal"] = cost_row.get("token_cost_subtotal", Decimal(0)) + token_subtotal
+            cost_counts_target[source_key] += 1
+            if partial_cost:
+                cost_counts_target["partial"] += 1
 
     def fold(payload: dict[str, Any], state: str) -> None:
         values, raw = _token_evidence(payload)
         provider = str(raw.get("provider") or payload.get("provider") or "unknown")
         model = str(raw.get("model") or payload.get("model") or "unknown")
-        row = rows.setdefault(
-            (provider, model),
-            {
+        row_key = (provider, model)
+        row = rows.get(row_key)
+        if row is None:
+            row = {
                 **{k: 0 for k in counts},
                 **{k: 0 for k in sums},
                 "known_requests": {name: 0 for name in _TOKEN_SUM_FIELDS},
                 "cost_counts": {name: 0 for name in cost_counts},
                 "money": {},
                 "credits": {},
-            },
-        )
-        complete = raw.get("complete") is not False and all(
-            values[name] is not None for name in ("input_tokens", "output_tokens", "total_tokens")
+            }
+            rows[row_key] = row
+        complete = (
+            raw.get("complete") is not False
+            and values["input_tokens"] is not None
+            and values["output_tokens"] is not None
+            and values["total_tokens"] is not None
         )
         partial = not complete and any(value is not None for value in values.values())
-        outcome = {
-            "responded": "responses",
-            "failed": "failed",
-            "cancelled": "failed",
-            "open": "open",
-            "abandoned": "abandoned",
-        }[state]
+        outcome = _OUTCOMES[state]
         for target in (counts, row):
             target["requests"] += 1
             target[outcome] += 1
@@ -828,14 +882,10 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
                 known[name] += 1
                 row["known_requests"][name] += 1
         if complete:
-            for name, counter in (
-                ("cache_read_input_tokens", "reported_missing_cache_read"),
-                ("cache_write_input_tokens", "reported_missing_cache_write"),
-                ("reasoning_output_tokens", "reported_missing_reasoning"),
-            ):
-                detail[counter] += int(values[name] is None)
-        fold_cost(payload, cost_counts, money, credits)
-        fold_cost(payload, row["cost_counts"], row["money"], row["credits"])
+            detail["reported_missing_cache_read"] += int(values["cache_read_input_tokens"] is None)
+            detail["reported_missing_cache_write"] += int(values["cache_write_input_tokens"] is None)
+            detail["reported_missing_reasoning"] += int(values["reasoning_output_tokens"] is None)
+        fold_cost(payload, row)
 
     for (run_id, _), request in facts.items():
         state = request.state if request.terminal else ("open" if run_id == live_run_id else "abandoned")
@@ -846,18 +896,12 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
     legacy_events = 0
     uncovered_assistant_turns: set[tuple[str, Optional[str]]] = set()
     fact_ids = {request_id for _, request_id in facts}
-    call_runs: dict[str, set[str]] = {}
-    for event in event_list:
-        if (identity := _identity(event.payload)) is not None and identity[0]:
-            call_runs.setdefault(identity[1], set()).add(identity[0])
     ambiguous_legacy_ids: set[str] = set()
-    for event in event_list:
-        if event.event_type not in (LLM_MESSAGE_EVENT, LLM_REQUEST_FAILED_EVENT, "assistant.message"):
-            continue
+    for index, event in legacy_candidates:
         payload = event.payload
         if payload.get("origin_type") == "synthetic":
             continue
-        key = _identity(payload)
+        key = identities[index]
         if key is not None and not key[0]:
             candidates = call_runs.get(key[1], set())
             if len(candidates) == 1:
@@ -891,18 +935,13 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
     uninstrumented_turns = 0
     legacy_turns = 0
     seen_marker = False
-    for event in event_list:
-        if event.event_type == LLM_RUN_STARTED_EVENT:
-            boundary = _boundary(event.payload)
+    for event_type, boundary in turn_events:
+        if event_type == LLM_RUN_STARTED_EVENT:
             active_run = boundary if boundary in runs else None
             seen_marker = True
-        elif (
-            event.event_type == LLM_RUN_FINISHED_EVENT
-            and active_run in finished
-            and _boundary(event.payload) == active_run
-        ):
+        elif event_type == LLM_RUN_FINISHED_EVENT and active_run in finished and boundary == active_run:
             active_run = None
-        elif event.event_type == "turn.started":
+        elif event_type == "turn.started":
             if not seen_marker:
                 pre_accounting_turns += 1
             if active_run is None:
@@ -927,10 +966,14 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
         count_mismatches += int(actual > expected)
     # A request cannot be certified by two sink-local boundaries.
     request_boundaries: dict[tuple[str, str], int] = {}
-    for identities in boundary_facts.values():
-        for identity in identities:
-            request_boundaries[identity] = request_boundaries.get(identity, 0) + 1
-    malformed += len(conflicts) + count_mismatches + sum(count > 1 for count in request_boundaries.values())
+    duplicate_boundaries = 0
+    for boundary_identities in boundary_facts.values():
+        for identity in boundary_identities:
+            prior = request_boundaries.get(identity, 0)
+            if prior == 1:
+                duplicate_boundaries += 1
+            request_boundaries[identity] = prior + 1
+    malformed += len(conflicts) + count_mismatches + duplicate_boundaries
     coverage = {
         "accounted_runs": len(runs),
         "pre_accounting_turns": pre_accounting_turns,
