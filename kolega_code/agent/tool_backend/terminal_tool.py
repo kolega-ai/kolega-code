@@ -117,30 +117,31 @@ class TerminalTool(BaseTool):
         )
 
         try:
-            model_specs = get_model_specs(self.config.fast_config.provider, self.config.fast_config.model)
+            async with client:
+                model_specs = get_model_specs(self.config.fast_config.provider, self.config.fast_config.model)
 
-            system_message = Message(role="system", content=[TextBlock(text=prompts.SHELL_SAFETY_SYSTEM_PROMPT)])
+                system_message = Message(role="system", content=[TextBlock(text=prompts.SHELL_SAFETY_SYSTEM_PROMPT)])
 
-            scratchpad_dir = getattr(self.caller, "scratchpad_dir", None)
-            directory_context = f"Project directory:\n{str(self.caller.project_path)}"
-            if isinstance(scratchpad_dir, (str, Path)) and scratchpad_dir:
-                directory_context += f"\nScratchpad directory (session-writable):\n{scratchpad_dir}"
-            messages = MessageHistory(
-                [
-                    Message(
-                        role="user",
-                        content=[TextBlock(text=f"{directory_context}\nCommand:\n{command}")],
-                    )
-                ]
-            )
-
-            with llm_call_origin(helper_origin("terminal_security")):
-                response = await client.generate(
-                    model=self.config.fast_config.model,
-                    max_completion_tokens=model_specs["max_completion_tokens"],
-                    system=system_message,
-                    messages=messages,
+                scratchpad_dir = getattr(self.caller, "scratchpad_dir", None)
+                directory_context = f"Project directory:\n{str(self.caller.project_path)}"
+                if isinstance(scratchpad_dir, (str, Path)) and scratchpad_dir:
+                    directory_context += f"\nScratchpad directory (session-writable):\n{scratchpad_dir}"
+                messages = MessageHistory(
+                    [
+                        Message(
+                            role="user",
+                            content=[TextBlock(text=f"{directory_context}\nCommand:\n{command}")],
+                        )
+                    ]
                 )
+
+                with llm_call_origin(helper_origin("terminal_security")):
+                    response = await client.generate(
+                        model=self.config.fast_config.model,
+                        max_completion_tokens=model_specs["max_completion_tokens"],
+                        system=system_message,
+                        messages=messages,
+                    )
 
             response_text = response.get_text_content()
 

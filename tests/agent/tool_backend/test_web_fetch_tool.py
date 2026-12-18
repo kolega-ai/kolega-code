@@ -1,3 +1,4 @@
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -65,15 +66,25 @@ def _model_response(text: str):
     return response
 
 
+class _AnsweringClient:
+    """LLMClient stand-in for the fast-model stage; records whether it was closed."""
+
+    def __init__(self, response_text: str):
+        self.generate: Any = AsyncMock(return_value=_model_response(response_text))
+        self.closed = False
+
+    async def __aenter__(self) -> "_AnsweringClient":
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        self.closed = True
+
+
 def _configure_success(tool: WebFetchTool, content: WebContent | None = None, response_text: str | None = None):
     tool.content_pipeline.load = AsyncMock(return_value=content or _content())
-    client = Mock()
-    client.generate = AsyncMock(
-        return_value=_model_response(
-            response_text or '{"answer":"The important fact.","evidence":["the important fact"],"insufficient":false}'
-        )
+    return _AnsweringClient(
+        response_text or '{"answer":"The important fact.","evidence":["the important fact"],"insufficient":false}'
     )
-    return client
 
 
 @pytest.mark.asyncio
@@ -93,6 +104,7 @@ async def test_web_fetch_returns_source_grounded_answer_and_evidence(tool):
     assert '- "the important fact"' in result
     tool.content_pipeline.load.assert_awaited_once_with("example.com")
     assert client.generate.await_args.kwargs["max_completion_tokens"] == 1024
+    assert client.closed
 
 
 @pytest.mark.asyncio
@@ -134,6 +146,7 @@ async def test_web_fetch_model_failure_returns_bounded_extracted_content(tool):
     assert "HEAD-" in result and "-TAIL" in result
     assert "characters omitted from the middle" in result
     assert "Fast-model answering failed" in result
+    assert client.closed
 
 
 @pytest.mark.asyncio

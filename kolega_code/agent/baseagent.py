@@ -35,6 +35,7 @@ from kolega_code.hooks import (
     HookOutcome,
     LifecycleEvent,
 )
+from kolega_code.llm.client import aclose_client
 from kolega_code.llm.exceptions import (
     LLMConnectionError,
     LLMContextWindowExceededError,
@@ -103,6 +104,7 @@ PROJECT_GUIDANCE_FILES = ("AGENTS.md", "KOLEGA.md")
 
 _STREAM_CLEANUP_TIMEOUT = 0.1
 _STREAM_CLEANUP_TASKS: set[asyncio.Future[Any]] = set()
+_LLM_CLIENT_CLOSE_TIMEOUT = 5.0
 
 
 def _retain_stream_cleanup(task: asyncio.Future[Any]) -> None:
@@ -1935,7 +1937,7 @@ class BaseAgent(LogMixin):
 
         from kolega_code.llm.client import LLMClient
 
-        client = LLMClient(
+        async with LLMClient(
             provider=model_config.provider.value,
             api_key=self.config.get_api_key(model_config.provider) or "",
             model=model_config.model,
@@ -1946,15 +1948,15 @@ class BaseAgent(LogMixin):
             usage_ledger=self.usage_ledger,
             trace_sink=self.llm_trace_sink,
             **self.config.llm_client_kwargs(model_config),
-        )
-        with llm_call_origin(helper_origin("hook_prompt")):
-            response = await client.generate(
-                model=model_config.model,
-                max_completion_tokens=512,
-                system=Message(role="system", content=[TextBlock(text=HOOK_DECISION_SYSTEM_PROMPT)]),
-                messages=MessageHistory([Message(role="user", content=[TextBlock(text=prompt_text)])]),
-                temperature=0.0,
-            )
+        ) as client:
+            with llm_call_origin(helper_origin("hook_prompt")):
+                response = await client.generate(
+                    model=model_config.model,
+                    max_completion_tokens=512,
+                    system=Message(role="system", content=[TextBlock(text=HOOK_DECISION_SYSTEM_PROMPT)]),
+                    messages=MessageHistory([Message(role="user", content=[TextBlock(text=prompt_text)])]),
+                    temperature=0.0,
+                )
         return response.get_text_content() or ""
 
     async def _run_hook_agent(self, task: str) -> str:
@@ -3672,6 +3674,34 @@ class BaseAgent(LogMixin):
             if self._owns_memory_manager and self.memory_manager is not None:
                 self.memory_manager.close()
                 self.memory_manager = None
+            await self._aclose_llm_client()
 
         # Log cleanup
         await self.log_info("Agent cleanup completed", sender=self.agent_name)
+
+    async def _aclose_llm_client(self) -> None:
+        """Close the LLM client's connections, last of the agent's resources.
+
+        The close owns sockets, so its task outlives a re-cancellation of this
+        coroutine, and is kept alive past the wait bound rather than abandoned.
+        A failed close is logged, never raised: it must not mask the failure that
+        led to cleanup.
+        """
+        close_task = asyncio.ensure_future(aclose_client(getattr(self, "llm", None)))
+        _retain_stream_cleanup(close_task)
+        cancelled = False
+        deadline = time.monotonic() + _LLM_CLIENT_CLOSE_TIMEOUT
+        while not close_task.done():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait({close_task}, timeout=remaining)
+            except asyncio.CancelledError:
+                cancelled = True
+        error = close_task.exception() if close_task.done() and not close_task.cancelled() else None
+        if error is not None:
+            with contextlib.suppress(Exception):
+                await self.log_warning(f"LLM client close failed: {error}", sender=self.agent_name)
+        if cancelled:
+            raise asyncio.CancelledError

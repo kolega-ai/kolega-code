@@ -89,17 +89,18 @@ class WebFetchTool(StreamingTool):
         answering_started = time.monotonic()
         try:
             client = self._build_client()
-            specs = get_model_specs(self.config.fast_config.provider, self.config.fast_config.model)
-            answerer = WebContentAnswerer(
-                client=client,
-                model=self.config.fast_config.model,
-                context_length=int(specs["context_length"]),
-                max_completion_tokens=int(specs["max_completion_tokens"]),
-            )
-            # Covers the answerer's chunk fan-out too: gathered child tasks copy
-            # the context (and so the origin) at creation.
-            with llm_call_origin(helper_origin("web_fetch")):
-                answer = await answerer.answer(instruction.strip(), web_content.content)
+            async with client:
+                specs = get_model_specs(self.config.fast_config.provider, self.config.fast_config.model)
+                answerer = WebContentAnswerer(
+                    client=client,
+                    model=self.config.fast_config.model,
+                    context_length=int(specs["context_length"]),
+                    max_completion_tokens=int(specs["max_completion_tokens"]),
+                )
+                # Covers the answerer's chunk fan-out too: gathered child tasks copy
+                # the context (and so the origin) at creation.
+                with llm_call_origin(helper_origin("web_fetch")):
+                    answer = await answerer.answer(instruction.strip(), web_content.content)
             if answer.insufficient:
                 result = self._format_content_fallback(
                     web_content,

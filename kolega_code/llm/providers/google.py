@@ -124,6 +124,10 @@ class GoogleProvider(BaseLLMProvider):
             ),
         )
 
+    async def aclose(self) -> None:
+        await self.async_client.aio.aclose()
+        self.async_client.close()
+
     @property
     def retry_decorator(self):
         """Get retry decorator with configured max retries"""

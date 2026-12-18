@@ -95,6 +95,22 @@ class AgentTool(BaseTool):
             return await value
         return value
 
+    async def _settle_sub_agent(self, agent: Any, agent_name: str, agent_id: str) -> None:
+        """Clean up a finished sub-agent and drop it from the roster.
+
+        Child-local services (e.g. LSP clients) must settle with the job.
+        ``sub_agent=True`` means terminal/browser managers and inherited host
+        extensions are borrowed: ToolCollection.cleanup must not close them.
+        """
+        try:
+            cleanup = getattr(agent, "cleanup", None)
+            if callable(cleanup):
+                await self._maybe_await(cleanup())
+        except Exception as exc:
+            await self.log_error(f"Error cleaning up {agent_name}: {exc}", sender="AgentTool")
+        finally:
+            self.agents.pop(agent_id, None)
+
     def _launch_parent_context(self) -> dict[str, Any]:
         context = getattr(self.caller, "sub_agent_context", None)
         return deepcopy(context) if isinstance(context, dict) else {}
@@ -774,17 +790,7 @@ class AgentTool(BaseTool):
                     },
                 )
 
-            # Child-local services (e.g. LSP clients) must settle with the job.
-            # sub_agent=True means terminal/browser managers and inherited host
-            # extensions are borrowed: ToolCollection.cleanup must not close them.
-            try:
-                cleanup = getattr(agent, "cleanup", None)
-                if callable(cleanup):
-                    await self._maybe_await(cleanup())
-            except Exception as exc:
-                await self.log_error(f"Error cleaning up {agent_name}: {exc}", sender="AgentTool")
-            finally:
-                self.agents.pop(agent_id, None)
+            await self._settle_sub_agent(agent, agent_name, agent_id)
 
     async def dispatch_investigation_agent(
         self, task: str, model_override: Any = None, *, background: bool = False
@@ -1473,8 +1479,7 @@ class AgentTool(BaseTool):
                         "execution_time_seconds": time.time() - start_time,
                     },
                 )
-            if agent_id in self.agents:
-                del self.agents[agent_id]
+            await self._settle_sub_agent(agent, agent_name, agent_id)
 
     async def _stream_workflow_agent(
         self,

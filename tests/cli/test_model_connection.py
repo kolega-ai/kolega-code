@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -120,3 +121,24 @@ async def test_model_connection_threads_usage_ledger_only_when_set(tmp_path: Pat
     ledger = UsageLedger()
     await _probe(client_factory=factory, usage_ledger=ledger)
     assert calls[1]["usage_ledger"] is ledger
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ok", "error", "timeout"])
+async def test_model_connection_closes_the_client_it_built(outcome: str) -> None:
+    close = AsyncMock()
+
+    class ProbeClient:
+        aclose = close
+
+        async def generate(self, **_kwargs):
+            if outcome == "error":
+                raise LLMAuthenticationError("bad key", provider="anthropic")
+            if outcome == "timeout":
+                await asyncio.sleep(10)
+            return Message(role="assistant", content=[TextBlock(text="OK")])
+
+    result = await _probe(client_factory=lambda **_kwargs: ProbeClient(), timeout=0.001 if outcome == "timeout" else 5)
+
+    assert result.ok is (outcome == "ok")
+    close.assert_awaited_once_with()

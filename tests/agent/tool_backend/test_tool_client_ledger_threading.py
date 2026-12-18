@@ -34,14 +34,16 @@ def _config():
 
 
 class _CapturingClient:
-    """Stands in for LLMClient/InstrumentedLLMClient; records ctor kwargs."""
+    """Stands in for LLMClient/InstrumentedLLMClient; records ctor kwargs and closes."""
 
     captured: list[dict] = []
+    closed: list[dict] = []
     langfuse: object = None
     environment: str = "test"
     usage_recorder: object = None
 
     def __init__(self, **kwargs):
+        self.kwargs = kwargs
         type(self).captured.append(kwargs)
 
     async def generate(self, **kwargs):
@@ -50,12 +52,30 @@ class _CapturingClient:
     def stream(self, **kwargs):
         raise RuntimeError("stream not exercised in threading tests")
 
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        type(self).closed.append(self.kwargs)
+
+
+class _ApprovingClient(_CapturingClient):
+    async def generate(self, **kwargs):
+        return SimpleNamespace(get_text_content=lambda: "safe")
+
+
+class _RefusingClient(_CapturingClient):
+    async def generate(self, **kwargs):
+        raise RuntimeError("provider unavailable")
+
 
 @pytest.fixture(autouse=True)
 def _reset_capture():
     _CapturingClient.captured = []
+    _CapturingClient.closed = []
     yield
     _CapturingClient.captured = []
+    _CapturingClient.closed = []
 
 
 @pytest.mark.parametrize("instrumented", [False, True])
@@ -112,3 +132,29 @@ async def test_hook_prompt_client_threads_ledger(tmp_path, monkeypatch):
     assert result == "yes"
     assert len(_CapturingClient.captured) == 1
     assert _CapturingClient.captured[0]["usage_ledger"] is SENTINEL_LEDGER
+
+
+@pytest.mark.asyncio
+async def test_hook_prompt_closes_its_one_shot_client(tmp_path, monkeypatch):
+    from tests.agent.compaction_helpers import build_agent
+
+    agent, _ = build_agent(tmp_path)
+    monkeypatch.setattr("kolega_code.llm.client.LLMClient", _CapturingClient)
+
+    await agent._run_hook_prompt("check something", None)
+
+    assert _CapturingClient.closed == _CapturingClient.captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_class", [_ApprovingClient, _RefusingClient], ids=["allowed", "refused"])
+async def test_terminal_security_check_closes_its_one_shot_client(monkeypatch, client_class):
+    tool = object.__new__(TerminalTool)
+    tool.config = _config()
+    tool.caller = SimpleNamespace(usage_ledger=None, scratchpad_dir=None, project_path=Path("/tmp"))
+    monkeypatch.setattr(terminal_tool_module, "LLMClient", client_class)
+
+    allowed, _reason = await tool._run_command_security_check("ls")
+
+    assert allowed is (client_class is _ApprovingClient)
+    assert _CapturingClient.closed == _CapturingClient.captured

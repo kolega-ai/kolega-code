@@ -31,9 +31,11 @@ The module also provides supporting classes and types for working with messages,
 tools, and provider-specific parameters in a standardized way.
 """
 
+import contextlib
 import dataclasses
 import inspect
 import os
+from types import TracebackType
 from typing import TYPE_CHECKING, Any, AsyncContextManager, Coroutine, Dict, List, Mapping, Optional, Union
 
 from . import bedrock, cloudflare_workers_ai
@@ -74,6 +76,18 @@ _CHAT_COMPLETIONS_PROVIDERS = frozenset(
         "refuseless",
     }
 )
+
+
+async def aclose_client(client: Any) -> None:
+    """Await ``client.aclose()`` when it is an async method.
+
+    ``AgentContext.create_llm_client`` and ``test_model_connection``'s
+    ``client_factory`` are injection seams, so the object may be a stand-in
+    without the close contract; such objects are left alone.
+    """
+    aclose = getattr(client, "aclose", None)
+    if inspect.iscoroutinefunction(aclose):
+        await aclose()
 
 
 class LLMClient:
@@ -146,6 +160,28 @@ class LLMClient:
             default_headers=default_headers,
             region=region,
         )
+
+    async def aclose(self) -> None:
+        """Close the provider's connections; the client is unusable afterwards.
+
+        Call it on the event loop that made the requests, before that loop ends.
+        """
+        await self.provider.aclose()
+
+    async def __aenter__(self) -> "LLMClient":
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> None:
+        if exc_type is None:
+            await self.aclose()
+        else:
+            with contextlib.suppress(Exception):
+                await self.aclose()
 
     @staticmethod
     def _provider_class(provider: str):

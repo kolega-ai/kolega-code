@@ -540,6 +540,11 @@ class BedrockProvider(BaseLLMProvider):
             self._client = self._new_client()
         return self._client
 
+    async def aclose(self) -> None:
+        # ``async_client`` builds on access; closing must not create one.
+        if self._client is not None:
+            await self._client.aclose()
+
     def _catalog(self, model: str) -> Dict[str, Any]:
         try:
             return get_model_specs(self.provider_name, model)

@@ -6,6 +6,21 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+### Fixed
+
+- **LLM connections are released when a session or run ends.** Providers and
+  `LLMClient` now close their vendor client (`await client.aclose()`, or
+  `async with LLMClient(...) as client:`), and `BaseAgent.cleanup()` closes the
+  agent's client, so pooled connections no longer linger until garbage
+  collection. Task workers that run each job on a new event loop no longer log
+  `Task exception was never retrieved ... RuntimeError: Event loop is closed`
+  when an OpenAI-, DeepSeek- or Anthropic-backed provider is collected on a later
+  loop (#1349). The hook-prompt, terminal security, `web_fetch` and
+  connection-test helpers now close the client they build for each call, and a
+  workflow sub-agent is cleaned up when its dispatch ends. Library callers that
+  build an `LLMClient` themselves should `await client.aclose()` before the event
+  loop that used it ends.
+
 ## 0.64.1 - 2026-12-14
 
 ### Changed

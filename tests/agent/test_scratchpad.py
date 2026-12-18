@@ -232,6 +232,12 @@ class TestTerminalSafetyCheck:
                 captured.update(kwargs)
                 return _FakeResponse(verdict)
 
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                return None
+
         monkeypatch.setattr("kolega_code.agent.tool_backend.terminal_tool.LLMClient", _FakeClient)
         monkeypatch.setattr(
             "kolega_code.agent.tool_backend.terminal_tool.get_model_specs",
