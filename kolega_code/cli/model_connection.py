@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
 
 from kolega_code.config import ModelProvider, RateLimitConfig
-from kolega_code.llm.client import LLMClient
+from kolega_code.llm.client import LLMClient, aclose_client
 from kolega_code.llm.exceptions import LLMError, llm_error_message
 from kolega_code.llm.ledger import helper_origin, llm_call_origin
 from kolega_code.llm.models import Message, MessageHistory, TextBlock
@@ -86,10 +87,15 @@ async def test_model_connection(
             factory_kwargs["region"] = region
         client = client_factory(**factory_kwargs)
         messages = MessageHistory([Message(role="user", content=[TextBlock(text="Reply with OK.")])])
-        await asyncio.wait_for(
-            _probe_generate(client, model, messages),
-            timeout=timeout,
-        )
+        try:
+            await asyncio.wait_for(
+                _probe_generate(client, model, messages),
+                timeout=timeout,
+            )
+        finally:
+            # The verdict belongs to the probe; a stand-in factory need not offer aclose().
+            with contextlib.suppress(Exception):
+                await aclose_client(client)
     except asyncio.TimeoutError:
         return ModelConnectionResult(False, f"Connection test timed out after {timeout:g} seconds.")
     except LLMError as exc:

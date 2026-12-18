@@ -52,6 +52,20 @@ class BaseLLMProvider(ABC):
         self.rate_limiter = RateLimiter(requests_per_minute, tokens_per_minute)
         self.base_url = base_url
 
+    async def aclose(self) -> None:
+        """Release the vendor client's pooled connections.
+
+        Idempotent and safe before first use. A provider sets ``async_client`` to
+        its vendor client (``None`` when the SDK manages its own transport), and
+        overrides this when closing takes more than that client's ``close``/``aclose``.
+        """
+        client = getattr(self, "async_client", None)
+        if client is None:
+            return
+        closer = getattr(client, "close", None) or getattr(client, "aclose", None)
+        if closer is not None:
+            await closer()
+
     @abstractmethod
     async def count_tokens(
         self,

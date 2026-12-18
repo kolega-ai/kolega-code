@@ -105,6 +105,12 @@ async def test_hook_prompt_client_receives_trace_sink(tmp_path, monkeypatch):
         async def generate(self, **kwargs):
             return SimpleNamespace(get_text_content=lambda: "ok")
 
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return None
+
     monkeypatch.setattr("kolega_code.llm.client.LLMClient", _Capturing)
     await agent._run_hook_prompt("check", None)
     assert seen_kwargs["trace_sink"] is _sink
@@ -125,6 +131,12 @@ async def test_terminal_security_client_receives_trace_sink(tmp_path, monkeypatc
 
         async def generate(self, **kwargs):
             return SimpleNamespace(get_text_content=lambda: "safe")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return None
 
     tool = object.__new__(TerminalTool)
     tool.config = make_agent_config()

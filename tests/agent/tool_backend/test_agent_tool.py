@@ -1475,3 +1475,89 @@ async def test_workflow_child_linkage_is_foreground_and_not_overridden_by_extra(
         assert info["effective_routing"] == {"provider": "supplied-provider", "model": "supplied-model", "effort": None}
         assert info["requested_routing"] is None
     assert events[-1].content["total_tokens"] == 37
+
+
+class SettledWorkflowChild(MockAgent):
+    """A workflow sub-agent whose cleanup is observable."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.cleanup = AsyncMock()
+
+    async def process_message_stream(self, task: str) -> Any:
+        yield {"type": "notice", "content": "workflow message", "complete": True}
+
+
+def _workflow_child_class(stream: Any = None) -> tuple[type, list[Any]]:
+    """Build a workflow sub-agent class whose instances record themselves."""
+    instances: list[Any] = []
+
+    class WorkflowChild(SettledWorkflowChild):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            instances.append(self)
+
+    if stream is not None:
+        WorkflowChild.process_message_stream = stream
+    return WorkflowChild, instances
+
+
+def _dispatch_workflow(agent_tool: AgentTool, agent_class: Any) -> Any:
+    accounting = WorkflowRunAccounting(Budget(), agent_cap=2)
+    return agent_tool.dispatch_workflow_agent(
+        agent_class,
+        "workflow child",
+        workflow_accounting=accounting,
+        reservation=accounting.reserve_agent(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_workflow_agent_is_cleaned_up_and_deregistered_on_completion(agent_tool: AgentTool, mock_caller) -> None:
+    mock_caller.session_recorder = None
+    child_class, instances = _workflow_child_class()
+
+    result, _tokens, _structured = await asyncio.wait_for(_dispatch_workflow(agent_tool, child_class), timeout=10)
+
+    assert result == "Mock agent completed"
+    instances[0].cleanup.assert_awaited_once()
+    assert not agent_tool.agents
+
+
+@pytest.mark.asyncio
+async def test_workflow_agent_is_cleaned_up_when_it_fails(agent_tool: AgentTool, mock_caller) -> None:
+    mock_caller.session_recorder = None
+
+    async def fail(self: Any, task: str) -> Any:
+        yield {"type": "notice", "content": "starting", "complete": False}
+        raise RuntimeError("workflow child failed")
+
+    child_class, instances = _workflow_child_class(fail)
+
+    with pytest.raises(RuntimeError, match="workflow child failed"):
+        await asyncio.wait_for(_dispatch_workflow(agent_tool, child_class), timeout=10)
+
+    instances[0].cleanup.assert_awaited_once()
+    assert not agent_tool.agents
+
+
+@pytest.mark.asyncio
+async def test_workflow_agent_is_cleaned_up_when_the_dispatch_is_cancelled(agent_tool: AgentTool, mock_caller) -> None:
+    mock_caller.session_recorder = None
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def gated(self: Any, task: str) -> Any:
+        entered.set()
+        await release.wait()
+        yield {"type": "notice", "content": "late workflow message", "complete": True}
+
+    child_class, instances = _workflow_child_class(gated)
+    dispatch = asyncio.create_task(_dispatch_workflow(agent_tool, child_class))
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    dispatch.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(dispatch, timeout=10)
+
+    instances[0].cleanup.assert_awaited_once()
+    assert not agent_tool.agents

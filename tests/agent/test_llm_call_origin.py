@@ -127,6 +127,12 @@ async def test_hook_prompt_generate_runs_under_helper_origin(tmp_path, monkeypat
             seen.append(current_llm_call_origin())
             return SimpleNamespace(get_text_content=lambda: "ok")
 
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return None
+
     monkeypatch.setattr("kolega_code.llm.client.LLMClient", _Capturing)
     await agent._run_hook_prompt("check", None)
     assert seen and seen[0].kind == "helper" and seen[0].helper == "hook_prompt"
@@ -147,6 +153,12 @@ async def test_terminal_security_check_runs_under_helper_origin(monkeypatch, tmp
         async def generate(self, **kwargs):
             seen.append(current_llm_call_origin())
             return SimpleNamespace(get_text_content=lambda: "safe")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return None
 
     tool = object.__new__(TerminalTool)
     tool.config = AgentConfig(
