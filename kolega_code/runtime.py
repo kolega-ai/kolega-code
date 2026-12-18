@@ -30,21 +30,3 @@ def get_runtime_adapter(name: str) -> Any:
         f"Host runtime adapter '{name}' is not registered. "
         "Call kolega_code.runtime.register_runtime_adapter during app startup."
     )
-
-
-class RuntimeProxy:
-    """Lazy proxy for a host-provided object."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def _target(self) -> Any:
-        return get_runtime_adapter(self._name)
-
-    def __getattr__(self, item: str) -> Any:
-        if item.startswith("_"):
-            raise AttributeError(item)
-        return getattr(self._target(), item)
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self._target()(*args, **kwargs)
