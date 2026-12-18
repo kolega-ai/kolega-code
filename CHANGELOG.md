@@ -6,6 +6,16 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+## 0.64.2 - 2026-12-18
+
+### Changed
+
+- **Faster long-session usage accounting.** Session usage is derived in fewer
+  passes over a session's events, cutting work when long sessions are loaded or
+  refreshed.
+- **Faster `@` file mentions.** File search rejects impossible matches early
+  with a character mask instead of running the full subsequence match.
+
 ### Fixed
 
 - **LLM connections are released when a session or run ends.** Providers and
@@ -20,6 +30,11 @@ This project uses GitHub Releases for detailed generated release notes. This fil
   workflow sub-agent is cleaned up when its dispatch ends. Library callers that
   build an `LLMClient` themselves should `await client.aclose()` before the event
   loop that used it ends.
+
+### Security
+
+- Updated the documentation site's `semver` dependency to 7.8.6 to close a ReDoS
+  advisory.
 
 ## 0.64.1 - 2026-12-14
 
