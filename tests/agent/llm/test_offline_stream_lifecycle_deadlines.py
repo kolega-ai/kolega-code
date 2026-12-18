@@ -786,14 +786,25 @@ async def test_retry_backoff_cannot_exceed_remaining_budget(
 ) -> None:
     guarded._llm_retry_budget_seconds = 0.03
     monkeypatch.setattr(agent_module.random, "uniform", lambda *_: 10.0)
+    now = 0.0
+    sleeps: list[float] = []
+    # Replace the module reference, not time.monotonic: asyncio needs its real clock.
+    monkeypatch.setattr(agent_module, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def record_sleep(delay: float) -> None:
+        nonlocal now
+        sleeps.append(delay)
+        now += delay
+
+    monkeypatch.setattr(agent_module.asyncio, "sleep", record_sleep)
     error = LLMRateLimitError("offline rate limit")
     if retry_after is not None:
         setattr(error, "retry_after", retry_after)
-    started = time.monotonic()
     with pytest.raises(LLMRateLimitError):
         await guarded.handle_llm_error(error)
-    assert time.monotonic() - started < 0.3
-    assert guarded._llm_retry_budget_started is not None
+    assert sleeps == [pytest.approx(0.03)]
+    assert guarded._llm_retry_budget_started == 0.0
+    assert guarded._remaining_llm_retry_budget() == pytest.approx(0.0)
     calls = cast(AsyncMock, guarded.emitter.llm_status).await_args_list
     retry_status = next(call for call in calls if call.kwargs.get("retry"))
     assert retry_status.kwargs["retry_in_s"] <= 0.03
