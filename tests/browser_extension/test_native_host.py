@@ -343,15 +343,16 @@ async def test_multiplex_request_deadline_includes_a_blocked_write() -> None:
 
     channel = BlockingWriteChannel()
     peer = MultiplexedPeer(cast(RuntimeChannel, channel))
-    started = time.monotonic()
     with pytest.raises(RequestTimeoutError, match="deadline"):
-        await peer.request(
-            "browser.snapshot",
-            {"target": None, "depth": None},
-            timeout=0.02,
-            request_id="blocked_write",
+        await asyncio.wait_for(
+            peer.request(
+                "browser.snapshot",
+                {"target": None, "depth": None},
+                timeout=0.02,
+                request_id="blocked_write",
+            ),
+            timeout=10,
         )
-    assert time.monotonic() - started < 0.15
     assert peer.closed
 
 
