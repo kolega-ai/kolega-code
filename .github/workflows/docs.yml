@@ -6,11 +6,15 @@ on:
     paths:
       - "docs/**"
       - ".github/workflows/docs.yml"
+      # The coverage badge is not referenced by the docs site; an automated
+      # badge-only commit must not rebuild and redeploy Pages.
+      - "!docs/src/assets/coverage.svg"
   pull_request:
     branches: [main]
     paths:
       - "docs/**"
       - ".github/workflows/docs.yml"
+      - "!docs/src/assets/coverage.svg"
   workflow_dispatch:
 
 permissions:
