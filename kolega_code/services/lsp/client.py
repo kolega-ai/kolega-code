@@ -356,14 +356,16 @@ class LspClient:
 
     async def _read_loop(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
-        buffer = b""
+        buffer = bytearray()
         try:
             while self._running:
                 chunk = await self._proc.stdout.read(4096)
                 if not chunk:
                     break  # EOF
-                buffer += chunk
-                buffer = await self._process_buffer(buffer)
+                buffer.extend(chunk)
+                consumed = await self._drain_buffer(buffer)
+                if consumed:
+                    del buffer[:consumed]
         except asyncio.CancelledError:
             pass
         except Exception as exc:
@@ -374,36 +376,39 @@ class LspClient:
                 self._begin_stop("Language server closed stdout")
 
     async def _process_buffer(self, buffer: bytes) -> bytes:
-        header_end = buffer.find(b"\r\n\r\n")
-        if header_end == -1:
-            return buffer
+        consumed = await self._drain_buffer(buffer)
+        return buffer[consumed:]
 
-        header_text = buffer[:header_end].decode("utf-8", errors="replace")
-        content_length = self._parse_content_length(header_text)
-        if content_length is None:
-            logger.warning("LSP: could not parse Content-Length from header: %r", header_text[:200])
-            # Discard the header and try again
-            remaining = buffer[header_end + 4 :]
-            if remaining:
-                return await self._process_buffer(remaining)
-            return b""
+    async def _drain_buffer(self, buffer: bytes | bytearray) -> int:
+        """Dispatch complete messages in ``buffer``; return bytes consumed from the front."""
+        offset = 0
+        length = len(buffer)
+        while True:
+            header_end = buffer.find(b"\r\n\r\n", offset)
+            if header_end == -1:
+                return offset
 
-        body_start = header_end + 4
-        if len(buffer) < body_start + content_length:
-            return buffer  # Wait for more data
+            header_text = bytes(buffer[offset:header_end]).decode("utf-8", errors="replace")
+            content_length = self._parse_content_length(header_text)
+            if content_length is None:
+                logger.warning("LSP: could not parse Content-Length from header: %r", header_text[:200])
+                # Discard the header and try again
+                offset = header_end + 4
+                continue
 
-        body = buffer[body_start : body_start + content_length]
-        remaining = buffer[body_start + content_length :]
+            body_start = header_end + 4
+            body_end = body_start + content_length
+            if length < body_end:
+                return offset  # Wait for more data
 
-        try:
-            message = json.loads(body.decode("utf-8"))
-            await self._dispatch(message)
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            logger.warning("LSP: malformed message: %s", exc)
+            body = bytes(buffer[body_start:body_end])
+            offset = body_end
 
-        if remaining:
-            return await self._process_buffer(remaining)
-        return b""
+            try:
+                message = json.loads(body.decode("utf-8"))
+                await self._dispatch(message)
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                logger.warning("LSP: malformed message: %s", exc)
 
     @staticmethod
     def _parse_content_length(header: str) -> Optional[int]:
