@@ -72,7 +72,6 @@ _CATALOGABLE_LIFECYCLES = ("Active", "Legacy")
 _CODEX_APPLY_PATCH_FAMILIES = ("openai",)
 # Probed 2026-12-03 against bedrock-runtime us-east-1 (tests/agent/llm/test_bedrock_live.py):
 # these reject `inferenceConfig.temperature` with a ValidationException; the cards are silent.
-PROBE_SOURCE = "tests/agent/llm/test_bedrock_live.py::test_featured_model_answers_a_tiny_prompt"
 _NO_TEMPERATURE_ID_PREFIXES = ("openai.gpt-5", "openai.gpt-6")
 _NO_TEMPERATURE_IDS = frozenset({"amazon.ergo-1.0"})
 _NO_TEMPERATURE_FAMILIES = ("xai",)
