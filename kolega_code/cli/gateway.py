@@ -144,7 +144,7 @@ async def _gateway_telegram(args: argparse.Namespace, config: GatewayConfig) -> 
     import getpass
 
     from kolega_code.cli.settings import SettingsStore
-    from kolega_code.gateway.adapters.telegram.adapter import validate_bot_token
+    from kolega_code.gateway.adapters.telegram.validation import validate_bot_token
 
     settings_store = SettingsStore(root=config.state_dir)
     if args.clear:
