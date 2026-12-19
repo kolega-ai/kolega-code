@@ -45,6 +45,91 @@ def test_parse_content_length_malformed():
     assert client._parse_content_length("Content-Length: abc\r\n") is None  # noqa: SLF001
 
 
+def _frame(message: dict[str, Any]) -> bytes:
+    body = json.dumps(message).encode("utf-8")
+    return f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+
+
+def _diagnostics_notification(uri: str) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics",
+        "params": {"uri": uri, "diagnostics": []},
+    }
+
+
+@pytest.mark.asyncio
+async def test_process_buffer_dispatches_large_batch():
+    client = LspClient(["true"])
+    uris: list[str] = []
+    client.on_notification("textDocument/publishDiagnostics", lambda params: uris.append(params["uri"]))
+    raw = b"".join(_frame(_diagnostics_notification(f"file:///f{index}.py")) for index in range(1500))
+
+    remaining = await client._process_buffer(raw)  # noqa: SLF001
+
+    assert remaining == b""
+    assert uris == [f"file:///f{index}.py" for index in range(1500)]
+
+
+@pytest.mark.asyncio
+async def test_process_buffer_retains_partial_frame():
+    client = LspClient(["true"])
+    uris: list[str] = []
+    client.on_notification("textDocument/publishDiagnostics", lambda params: uris.append(params["uri"]))
+    first = _frame(_diagnostics_notification("file:///a.py"))
+    second = _frame(_diagnostics_notification("file:///b.py"))
+    split = 10
+
+    pending = await client._process_buffer(first + second[:split])  # noqa: SLF001
+    assert pending == second[:split]
+    assert uris == ["file:///a.py"]
+    assert await client._process_buffer(pending + second[split:]) == b""  # noqa: SLF001
+    assert uris == ["file:///a.py", "file:///b.py"]
+
+
+@pytest.mark.asyncio
+async def test_process_buffer_recovers_from_malformed_header():
+    client = LspClient(["true"])
+    uris: list[str] = []
+    client.on_notification("textDocument/publishDiagnostics", lambda params: uris.append(params["uri"]))
+    malformed = b"Content-Length: abc\r\n\r\n"
+    valid = _frame(_diagnostics_notification("file:///ok.py"))
+
+    remaining = await client._process_buffer(malformed + valid)  # noqa: SLF001
+
+    assert remaining == b""
+    assert uris == ["file:///ok.py"]
+
+
+class _ChunkedStdout:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = list(chunks)
+
+    async def read(self, size: int) -> bytes:
+        return self._chunks.pop(0) if self._chunks else b""
+
+
+class _FakeProcess:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.stdout = _ChunkedStdout(chunks)
+
+
+@pytest.mark.asyncio
+async def test_read_loop_dispatches_frames_split_across_chunks(monkeypatch: pytest.MonkeyPatch):
+    client = LspClient(["true"])
+    uris: list[str] = []
+    client.on_notification("textDocument/publishDiagnostics", lambda params: uris.append(params["uri"]))
+    first = _frame(_diagnostics_notification("file:///a.py"))
+    second = _frame(_diagnostics_notification("file:///b.py"))
+    client._proc = _FakeProcess([first[:6], first[6:] + second[:12], second[12:]])  # type: ignore[assignment]  # noqa: SLF001
+    client._running = True  # noqa: SLF001
+    monkeypatch.setattr(client, "_begin_stop", lambda error=None: None)
+
+    await client._read_loop()  # noqa: SLF001
+
+    assert uris == ["file:///a.py", "file:///b.py"]
+
+
 # ---------------------------------------------------------------------------
 # diagnostic parsing
 # ---------------------------------------------------------------------------
