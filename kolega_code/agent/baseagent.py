@@ -126,6 +126,49 @@ class _StreamGuardState:
     pending: Optional[asyncio.Future[Any]] = None
 
 
+@dataclass
+class _StreamAttemptState:
+    current_response: str = ""
+    current_thinking: str = ""
+    thinking_started: bool = False
+    response_started: bool = False
+    rendered_output: bool = False
+    assistant_message: Optional[Message] = None
+    response_uuid: str = ""
+    thinking_uuid: str = ""
+
+    def __post_init__(self) -> None:
+        self.response_uuid = str(uuid.uuid4())
+        self.thinking_uuid = str(uuid.uuid4())
+
+    def chunk(self, chunk_type: str, content: str, complete: bool, stream_uuid: str) -> Dict[str, Any]:
+        if content:
+            self.rendered_output = True
+        return {
+            "type": chunk_type,
+            "content": content,
+            "complete": complete,
+            "uuid": stream_uuid,
+        }
+
+    def finish_thinking(self) -> Optional[Dict[str, Any]]:
+        if not (self.thinking_started or self.current_thinking):
+            return None
+        chunk = self.chunk("thinking", self.current_thinking, True, self.thinking_uuid)
+        self.current_thinking = ""
+        self.thinking_started = False
+        self.thinking_uuid = str(uuid.uuid4())
+        return chunk
+
+    def finish_response(self, *, rotate_uuid: bool = False) -> Dict[str, Any]:
+        chunk = self.chunk("response", self.current_response, True, self.response_uuid)
+        self.current_response = ""
+        self.response_started = False
+        if rotate_uuid:
+            self.response_uuid = str(uuid.uuid4())
+        return chunk
+
+
 # System prompt for `prompt`/`agent` lifecycle hooks: the model's only job is a
 # yes/no decision returned as a compact JSON object.
 HOOK_DECISION_SYSTEM_PROMPT = (
@@ -3171,44 +3214,11 @@ class BaseAgent(LogMixin):
         iterations = 0
         pending_context_usage_reminder = False
         while stop_reason not in ["end_turn", "max_tokens", "stop_sequence"]:
-            attempt_stream_segments: dict[tuple[str, str], bool] = {}
-            attempt_rendered_output = False
-
-            def _stream_chunk(
-                chunk_type: str,
-                content: str,
-                complete: bool,
-                stream_uuid: str,
-            ) -> Dict[str, Any]:
-                nonlocal attempt_rendered_output
-                key = (chunk_type, stream_uuid)
-                if content or key in attempt_stream_segments:
-                    attempt_stream_segments[key] = complete
-                if content:
-                    attempt_rendered_output = True
-                return {
-                    "type": chunk_type,
-                    "content": content,
-                    "complete": complete,
-                    "uuid": stream_uuid,
-                }
-
-            # A tool may have swallowed this task's cancellation on the previous
-            # iteration (see _pending_turn_cancellation). Its result is already
-            # journaled; honor the cancel now instead of sending another request.
-            if self._pending_turn_cancellation():
-                raise asyncio.CancelledError()
-            await self.prepare_background_completions()
-            iterations += 1
-            if self.max_iterations is not None and iterations > self.max_iterations:
-                raise MaxAgentIterationsExceeded(
-                    f"Agent '{self.agent_name}' exceeded max_iterations={self.max_iterations} "
-                    "without reaching a terminal stop reason"
-                )
-
-            self.mark_cache_checkpoint()
+            attempt = _StreamAttemptState()
+            iterations = await self._begin_loop_iteration(iterations)
 
             committing_history = False
+            req_start = 0.0
             try:
                 # Build the request history once and reuse it for both the token
                 # count and the request below — the repair+adapt+image-strip pass is
@@ -3217,72 +3227,21 @@ class BaseAgent(LogMixin):
                 fixed_history = await self._history_for_llm_async()
                 token_count = await self.count_current_context(fixed_history)
                 logger.debug("Input token count: %s", token_count)
-
-                if self.compressor.over_budget(token_count.input_tokens, self.model_max_input_tokens):
-                    # Ordinary pass: keep the six most recent messages verbatim.
-                    result, fixed_history, token_count = await self._auto_compact_once(
-                        trigger="auto", before_tokens=token_count.input_tokens
-                    )
-
-                    # Zero-tail recovery: one aggressive pass with no requested
-                    # verbatim tail when the retained tail alone still exceeds the
-                    # resolved maximum input. Skipped when the ordinary pass failed
-                    # at the model (llm_error — the provider client already applied
-                    # its retry policy, so another summarization request buys
-                    # nothing) or hit the minimum-history guard (too_few — a zero
-                    # tail must not weaken it). An empty_summary or
-                    # nothing_to_summarize result MAY proceed: empty completions
-                    # already exhausted in-pass retries, and with no retained tail
-                    # the safe boundary can advance past the previous one even
-                    # when the six-message tail could not.
-                    if token_count.input_tokens > self.model_max_input_tokens and result.reason not in (
-                        "llm_error",
-                        "too_few",
-                    ):
-                        result, fixed_history, token_count = await self._auto_compact_once(
-                            trigger="auto_tail_fallback", before_tokens=token_count.input_tokens, keep_recent=0
-                        )
-
-                    # Fail closed only under the paired per-run cap
-                    # (--context-window-tokens + --max-output-tokens): never dispatch
-                    # a request whose measured input exceeds the run's resolved
-                    # maximum (equality is allowed). Without the cap, preserve the
-                    # legacy behavior and let the provider accept or reject it.
-                    if token_count.input_tokens > self.model_max_input_tokens and self.strict_context_budget:
-                        raise LLMContextWindowExceededError(
-                            f"Request needs {token_count.input_tokens} input tokens after automatic compaction, "
-                            f"exceeding this run's resolved maximum input of {self.model_max_input_tokens}."
-                        )
+                fixed_history, token_count = await self._compact_history_for_request(fixed_history, token_count)
 
                 if pending_context_usage_reminder:
                     pending_context_usage_reminder = False
-                    if self.context_usage_reminders_enabled:
-                        reminder_text = build_context_usage_reminder(
-                            input_tokens=token_count.input_tokens,
-                            max_input_tokens=self.model_max_input_tokens,
-                            compression_threshold=self.history_compression_threshold,
-                        )
-                        if reminder_text is not None and (
-                            not self.strict_context_budget
-                            or token_count.input_tokens + len(reminder_text) <= self.model_max_input_tokens
-                        ):
-                            committing_history = True
-                            await self._record_context_user_message(reminder_text)
-                            committing_history = False
-                            fixed_history.append(self.conversation.history[-1])
-                            self.conversation.advance_latest_cache_checkpoint(fixed_history)
-
-                current_response = ""
-                current_thinking = ""
-                thinking_started = False
-                response_started = False
-                # Use the same UUID for each segment of the response
-                response_uuid = str(uuid.uuid4())
-                thinking_uuid = str(uuid.uuid4())
+                    reminder_text = self._context_usage_reminder_text(token_count)
+                    if reminder_text is not None:
+                        committing_history = True
+                        await self._record_context_user_message(reminder_text)
+                        committing_history = False
+                        fixed_history.append(self.conversation.history[-1])
+                        self.conversation.advance_latest_cache_checkpoint(fixed_history)
 
                 # Diagnostics: bracket the request so a stall is visible in the timeline
                 # (start↔end, or start↔llm_error if it fails) with the actual endpoint.
-                _req_start = time.monotonic()
+                req_start = time.monotonic()
                 await self.emitter.llm_request(
                     "start",
                     provider=self.primary_model_config.provider.value,
@@ -3290,152 +3249,20 @@ class BaseAgent(LogMixin):
                     endpoint=self.llm.provider.base_url,
                 )
 
-                assert self.tool_collection is not None, "tool_collection must be initialized before streaming"
-                tool_collection = self.tool_collection
-                # ``LLMClient.stream`` is typed as ``AsyncContextManager | Coroutine[..., AsyncContextManager]]``
-                # because providers may define ``stream`` either way; every concrete
-                # provider is ``async def``, so the call is always a coroutine that we
-                # await into the context manager. Cast to the coroutine form for the type
-                # checker rather than awaiting the union directly.
-                #
                 # The origin must stay active for the whole request — entry into
                 # the stream context manager, event iteration, and
                 # get_final_message() — because providers may sample and emit
                 # their trace record at any of those points (the native Tinker
                 # provider does all of it in __aenter__), not at stream().
-                self.background_needs_turn = False
-                self._announced_tool_execution_ids.clear()
                 with llm_call_origin(self._main_loop_origin()):
-
-                    def stream_setup() -> Coroutine[Any, Any, AbstractAsyncContextManager[Any]]:
-                        return cast(
-                            Coroutine[Any, Any, AbstractAsyncContextManager[Any]],
-                            self.llm.stream(
-                                system=self.system_prompt,
-                                max_completion_tokens=self.model_completion_tokens,
-                                temperature=self.model_default_temperature,
-                                messages=fixed_history,
-                                model=self.primary_model_config.model,
-                                tools=tool_collection.get_tool_list(),
-                                thinking=self.primary_model_config.thinking_effort,
-                                hosted_web_search=self.hosted_web_search_active,
-                                server_tools=self.server_tools or None,
-                                # The strict per-run budget rechecks this request inside
-                                # the client; hand it the count already taken for the
-                                # gauge (same history) so it is not counted twice.
-                                _precomputed_input_tokens=token_count.input_tokens,
-                            ),
-                        )
-
-                    async with self._open_stream_with_stall_guard(stream_setup) as (stream, stream_state):
-                        # A silent stream is bounded by the stall guard rather than by the
-                        # transport read timeout: it knows whether anything ever arrived,
-                        # reports a countdown while waiting, and fails with an actionable
-                        # error instead of a bare socket timeout.
-                        async for event in self._iter_stream_with_stall_guard(stream, state=stream_state):
-                            if event.type == "text":
-                                if thinking_started or current_thinking:
-                                    yield _stream_chunk("thinking", current_thinking, True, thinking_uuid)
-                                    current_thinking = ""
-                                    thinking_started = False
-                                    thinking_uuid = str(uuid.uuid4())
-
-                                current_response += event.text
-
-                                if current_response and (
-                                    not response_started or len(current_response) >= self.STREAM_FLUSH_CHARS
-                                ):
-                                    yield _stream_chunk("response", current_response, False, response_uuid)
-                                    current_response = ""
-                                    response_started = True
-
-                            elif event.type == "thinking" and event.thinking:
-                                if response_started or current_response:
-                                    yield _stream_chunk("response", current_response, True, response_uuid)
-                                    current_response = ""
-                                    response_started = False
-                                    response_uuid = str(uuid.uuid4())
-
-                                current_thinking += event.thinking
-
-                                if not thinking_started or len(current_thinking) >= self.STREAM_FLUSH_CHARS:
-                                    thinking_started = True
-                                    yield _stream_chunk("thinking", current_thinking, False, thinking_uuid)
-                                    current_thinking = ""
-
-                            elif event.type == "tool_use_start" and event.tool_call_delta:
-                                # Flush accumulated text first so the user doesn't have to wait for it.
-                                yield _stream_chunk("response", current_response, True, response_uuid)
-                                current_response = ""
-                                response_started = False
-
-                                await self.on_tool_use_start(event.tool_call_delta)
-
-                            elif event.type == "hosted_tool_call" and event.tool_call_delta:
-                                # A server-side web_search call completed on the
-                                # provider's infrastructure — no local execution.
-                                # Surface it as a normal tool_call/tool_result pair
-                                # so every transcript view renders it.
-                                #
-                                # Close the current thinking/response segment first
-                                # and rotate both uuids: transcript consumers key
-                                # streamed entries by uuid, so without rotation the
-                                # post-search reasoning folds into the bubble above
-                                # these rows instead of opening a new one below
-                                # them. Guards mirror the end-of-stream flushes: an
-                                # unopened thinking segment yields nothing, while
-                                # the response flush is unconditional (an empty
-                                # complete response chunk is a documented no-op for
-                                # every consumer) so a partially streamed response
-                                # entry is never stranded incomplete by rotation.
-                                if thinking_started or current_thinking:
-                                    yield _stream_chunk("thinking", current_thinking, True, thinking_uuid)
-                                    current_thinking = ""
-                                    thinking_started = False
-                                    thinking_uuid = str(uuid.uuid4())
-                                yield _stream_chunk("response", current_response, True, response_uuid)
-                                current_response = ""
-                                response_started = False
-                                response_uuid = str(uuid.uuid4())
-                                await self._emit_hosted_tool_call(event.tool_call_delta)
-                                attempt_rendered_output = True
-
-                    assistant_message = await stream.get_final_message()
-                self._normalize_freeform_tool_calls(assistant_message)
-                self._update_context_residual(assistant_message)
-                assistant_message.usage_metadata["edit_protocol"] = self.edit_protocol.value
-                response_output_tokens = get_output_tokens(
-                    assistant_message.usage_metadata,
-                    self.primary_model_config.provider.value,
-                )
-                self.total_tokens_used += response_output_tokens
-                if self._accounting_reservation is not None:
-                    self._accounting_reservation.report_total(self.total_tokens_used)
-                stop_reason = assistant_message.stop_reason
-                await self.emitter.llm_request(
-                    "end",
-                    provider=self.primary_model_config.provider.value,
-                    model=self.primary_model_config.model,
-                    elapsed_s=round(time.monotonic() - _req_start, 2),
-                    stop_reason=stop_reason,
-                )
-                # DeepSeek reports a SERVER-side output cutoff as a clean finish;
-                # the clamped wire cap should always fire first as an honest
-                # "max_tokens" stop. A response landing at/near the cap without
-                # one was likely truncated silently — surface it in the
-                # trajectory (log_message event) since the stop reason cannot be
-                # recovered.
-                if (
-                    self.deepseek_wire_output_cap is not None
-                    and stop_reason != "max_tokens"
-                    and response_output_tokens >= self.deepseek_wire_output_cap - self.DEEPSEEK_OUTPUT_CAP_SLACK
-                ):
-                    await self.log_warning(
-                        f"DeepSeek response used {response_output_tokens} output tokens — at or near "
-                        f"the {self.deepseek_wire_output_cap}-token output cap — but reported "
-                        f"stop_reason={stop_reason!r}; the output was likely truncated server-side.",
-                        sender=self.agent_name,
-                    )
+                    async with contextlib.aclosing(
+                        self._stream_assistant_message(fixed_history, token_count, attempt)
+                    ) as chunks:
+                        async for chunk in chunks:
+                            yield chunk
+                assistant_message = attempt.assistant_message
+                assert assistant_message is not None
+                stop_reason = await self._finish_assistant_response(assistant_message, req_start)
 
                 committing_history = True
                 await self._commit_assistant_message(assistant_message)
@@ -3443,65 +3270,17 @@ class BaseAgent(LogMixin):
                 # A clean stream resets the transient-failure budget, so the cap measures
                 # only consecutive failures, not lifetime failures across the turn.
                 self._reset_llm_retry_state()
-                # Likewise, a response with a tool call or visible text resets the
-                # silent-turn budget: the cap measures only consecutive silence.
-                if not self._is_silent_turn(assistant_message):
-                    silent_turn_nudges = 0
-                # And any response that was not cut off at the output limit
-                # resets the truncation budget: the cap measures only
-                # consecutive truncations.
-                if stop_reason != "max_tokens":
-                    truncated_turn_nudges = 0
+                silent_turn_nudges, truncated_turn_nudges = self._reset_turn_guard_budgets(
+                    assistant_message, stop_reason, silent_turn_nudges, truncated_turn_nudges
+                )
 
-                if thinking_started or current_thinking:
-                    yield _stream_chunk("thinking", current_thinking, True, thinking_uuid)
-
+                if attempt.thinking_started or attempt.current_thinking:
+                    yield attempt.chunk("thinking", attempt.current_thinking, True, attempt.thinking_uuid)
                 # Send the final message to mark it complete.
-                yield _stream_chunk("response", current_response, True, response_uuid)
+                yield attempt.chunk("response", attempt.current_response, True, attempt.response_uuid)
 
                 if assistant_message.tool_calls:
-                    await self.log_info(
-                        f"Received {len(assistant_message.tool_calls)} tool call(s)", sender=self.agent_name
-                    )
-
-                    tools_succeeded = True
-                    try:
-                        tool_responses = await self.process_tool_calls(assistant_message.tool_calls)
-                    except asyncio.CancelledError:
-                        # A background child can finish immediately after stop.
-                        # Settle the interrupted batch before inserting its
-                        # completion; never re-run interrupted tools.
-                        await self._commit_tool_results(
-                            [
-                                ToolResult(
-                                    tool_use_id=call.id,
-                                    content="Tool execution was interrupted. The tool was not re-run.",
-                                    name=call.name,
-                                    is_error=True,
-                                    execution_id=call.execution_id,
-                                    input_kind=call.input_kind,
-                                )
-                                for call in assistant_message.tool_calls
-                            ]
-                        )
-                        raise
-                    except Exception as ex:
-                        tools_succeeded = False
-                        error_message = f"Error processing tool calls: {str(ex)}"
-                        await self.log_error(error_message, sender=self.agent_name)
-
-                        error_responses = [
-                            ToolResult(
-                                tool_use_id=tool_call.id,
-                                content=f"Failed to process tool calls: {str(ex)}",
-                                name=tool_call.name,
-                                is_error=True,
-                                execution_id=tool_call.execution_id,
-                                input_kind=tool_call.input_kind,
-                            )
-                            for tool_call in assistant_message.tool_calls
-                        ]
-                        tool_responses = error_responses
+                    tool_responses, tools_succeeded = await self._process_tool_call_batch(assistant_message)
 
                     # Persistence is deliberately outside the tool-execution handler:
                     # a journal failure is terminal and must not be mistaken for a tool
@@ -3510,11 +3289,7 @@ class BaseAgent(LogMixin):
                     await self._commit_tool_results(tool_responses)
                     committing_history = False
 
-                    if tools_succeeded and self.should_stop_after_tools():
-                        break
-                    if tools_succeeded and self._hook_end_turn:
-                        # A blocking PostToolUse hook asked to end the turn.
-                        self._hook_end_turn = False
+                    if self._tool_turn_should_stop(tools_succeeded):
                         break
 
                     # The loop will continue — deliver any user messages queued in the
@@ -3522,139 +3297,471 @@ class BaseAgent(LogMixin):
                     await self._deliver_queued_user_inputs()
                     pending_context_usage_reminder = True
 
-                # Silent-turn guard: the model ended this iteration with no tool
-                # call and no visible text (reasoning-only or empty). Finalizing
-                # would report nothing, so re-prompt with an escalating reminder;
-                # after the cap, terminate the turn and surface the failure. Runs
-                # before the Stop hook: a nudged iteration is not a turn end, and
-                # clearing stop_reason makes the stop-hook block skip itself.
-                if stop_reason in ["end_turn", "max_tokens", "stop_sequence"] and self._is_silent_turn(
-                    assistant_message
-                ):
-                    from .prompts import SILENT_TURN_EXHAUSTED_NOTICE, build_silent_turn_nudge
-
-                    if silent_turn_nudges < self.MAX_SILENT_TURN_NUDGES:
-                        silent_turn_nudges += 1
-                        await self.emitter.llm_status(
-                            "info",
-                            "Model returned no output — asking it to act "
-                            f"({silent_turn_nudges}/{self.MAX_SILENT_TURN_NUDGES})…",
-                        )
-                        await self._record_context_user_message(build_silent_turn_nudge(silent_turn_nudges))
-                        stop_reason = None
-                    else:
-                        await self.log_warning(
-                            f"Model ended {self.MAX_SILENT_TURN_NUDGES + 1} consecutive responses with "
-                            "no tool call and no visible output; terminating the turn.",
-                            sender=self.agent_name,
-                        )
-                        await self.emitter.llm_status(
-                            "warning",
-                            "Model returned no output after repeated reminders — ending the turn with no result.",
-                        )
-                        await self._record_context_user_message(SILENT_TURN_EXHAUSTED_NOTICE)
-                        silent_exhausted_text = (
-                            "[no output] The model ended its turn with no tool call and no visible "
-                            f"message {self.MAX_SILENT_TURN_NUDGES + 1} times in a row despite "
-                            "reminders. The turn was terminated without a result."
-                        )
-                        await self._record_synthetic_notice(silent_exhausted_text, "silent_turn_exhausted")
-                        yield {
-                            "type": "response",
-                            "content": silent_exhausted_text,
-                            "complete": True,
-                            "uuid": str(uuid.uuid4()),
-                        }
-                        break
-
-                # Truncated-turn guard: an honest "max_tokens" stop with visible
-                # text and no tool call means the reply was cut off mid-message
-                # (the silent-turn guard above owns the no-visible-output case
-                # and cleared stop_reason if it fired). Finalizing would deliver
-                # a partial answer, so ask the model to continue; after the cap,
-                # finalize with the partial output — unlike a silent turn there
-                # IS content worth delivering.
-                if stop_reason == "max_tokens" and not assistant_message.tool_calls:
-                    from .prompts import build_truncated_turn_nudge
-
-                    if truncated_turn_nudges < self.MAX_TRUNCATED_TURN_NUDGES:
-                        truncated_turn_nudges += 1
-                        await self.emitter.llm_status(
-                            "info",
-                            "Response hit the output limit — asking the model to continue "
-                            f"({truncated_turn_nudges}/{self.MAX_TRUNCATED_TURN_NUDGES})…",
-                        )
-                        await self._record_context_user_message(build_truncated_turn_nudge(truncated_turn_nudges))
-                        stop_reason = None
-                    else:
-                        await self.log_warning(
-                            f"Model hit the output-token limit {self.MAX_TRUNCATED_TURN_NUDGES + 1} times "
-                            "in a row; finalizing the turn with the partial output.",
-                            sender=self.agent_name,
-                        )
-                        await self.emitter.llm_status(
-                            "warning",
-                            "Response still truncated after repeated continuation prompts — "
-                            "delivering the partial output.",
-                        )
-
-                # Stop hooks (main agent only). On a natural turn end, a hook may
-                # keep the agent working by blocking the stop and returning a reason.
-                if stop_reason in ["end_turn", "max_tokens", "stop_sequence"] and not self.sub_agent:
-                    keep_working = await self._fire_stop_hook(stop_reason)
-                    if keep_working is not None and stop_overrides < self.MAX_STOP_HOOK_OVERRIDES:
-                        stop_overrides += 1
-                        await self._record_context_user_message(keep_working)
-                        stop_reason = None
+                stop_reason, silent_turn_nudges, exhausted_chunk, break_turn = await self._advance_silent_turn_guard(
+                    stop_reason, assistant_message, silent_turn_nudges
+                )
+                if exhausted_chunk is not None:
+                    yield exhausted_chunk
+                if break_turn:
+                    break
+                stop_reason, truncated_turn_nudges = await self._advance_truncated_turn_guard(
+                    stop_reason, assistant_message, truncated_turn_nudges
+                )
+                stop_reason, stop_overrides = await self._maybe_override_stop(stop_reason, stop_overrides)
 
             except Exception as ex:
                 if getattr(ex, "session_persistence_error", False):
                     raise
-                if isinstance(ex, LLMIncompleteResponseError) and attempt_rendered_output:
-                    partial_message = ex.partial_message
-                    if partial_message is not None:
-                        self._normalize_freeform_tool_calls(partial_message)
-                        self._update_context_residual(partial_message)
-                        partial_message.usage_metadata["edit_protocol"] = self.edit_protocol.value
-                        committing_history = True
-                        try:
-                            await self._commit_assistant_message(partial_message)
-                        except Exception as commit_error:
-                            raise LLMError(f"Session history commit failed: {commit_error}") from commit_error
-                        finally:
-                            committing_history = False
-
-                    if thinking_started or current_thinking:
-                        yield _stream_chunk("thinking", current_thinking, True, thinking_uuid)
-                    yield _stream_chunk("response", current_response, True, response_uuid)
-
-                    await self.emitter.llm_request(
-                        "end",
-                        provider=self.primary_model_config.provider.value,
-                        model=self.primary_model_config.model,
-                        elapsed_s=round(time.monotonic() - _req_start, 2),
-                        stop_reason="interrupted",
-                    )
-                    await self.handle_llm_error(ex, continuing_partial=True)
-
-                    from .prompts import build_interrupted_turn_nudge
-
-                    await self._record_context_user_message(build_interrupted_turn_nudge(self._consecutive_llm_retries))
+                chunks, interrupted_error = await self._handle_loop_exception(ex, attempt, committing_history)
+                for chunk in chunks:
+                    yield chunk
+                if interrupted_error is not None:
+                    await self._finish_partial_interruption(interrupted_error, req_start)
                     continue
-                if committing_history:
-                    # Keep the legacy LLMError boundary for recorder/host errors,
-                    # but never classify a failed history projection as a
-                    # retryable provider failure and issue another model request.
-                    raise LLMError(f"Session history commit failed: {ex}") from ex
-                await self.handle_llm_error(ex)
 
         # A swallowed cancellation must not let the turn record itself as
         # completed: if the loop exited naturally (e.g. should_stop_after_tools)
         # while a cancel was pending, end as cancelled instead.
+        self._raise_if_pending_turn_cancellation()
+
+        await self.log_info(self.completion_log_message, sender=self.agent_name)
+
+    def _raise_if_pending_turn_cancellation(self) -> None:
         if self._pending_turn_cancellation():
             raise asyncio.CancelledError()
 
-        await self.log_info(self.completion_log_message, sender=self.agent_name)
+    async def _begin_loop_iteration(self, iterations: int) -> int:
+        # A tool may have swallowed this task's cancellation on the previous
+        # iteration (see _pending_turn_cancellation). Its result is already
+        # journaled; honor the cancel now instead of sending another request.
+        self._raise_if_pending_turn_cancellation()
+        await self.prepare_background_completions()
+        iterations += 1
+        if self.max_iterations is not None and iterations > self.max_iterations:
+            raise MaxAgentIterationsExceeded(
+                f"Agent '{self.agent_name}' exceeded max_iterations={self.max_iterations} "
+                "without reaching a terminal stop reason"
+            )
+        self.mark_cache_checkpoint()
+        return iterations
+
+    async def _compact_history_for_request(
+        self, fixed_history: MessageHistory, token_count: TokenCount
+    ) -> tuple[MessageHistory, TokenCount]:
+        if not self.compressor.over_budget(token_count.input_tokens, self.model_max_input_tokens):
+            return fixed_history, token_count
+
+        # Ordinary pass: keep the six most recent messages verbatim.
+        result, fixed_history, token_count = await self._auto_compact_once(
+            trigger="auto", before_tokens=token_count.input_tokens
+        )
+
+        # Zero-tail recovery: one aggressive pass with no requested
+        # verbatim tail when the retained tail alone still exceeds the
+        # resolved maximum input. Skipped when the ordinary pass failed
+        # at the model (llm_error — the provider client already applied
+        # its retry policy, so another summarization request buys
+        # nothing) or hit the minimum-history guard (too_few — a zero
+        # tail must not weaken it). An empty_summary or
+        # nothing_to_summarize result MAY proceed: empty completions
+        # already exhausted in-pass retries, and with no retained tail
+        # the safe boundary can advance past the previous one even
+        # when the six-message tail could not.
+        if token_count.input_tokens > self.model_max_input_tokens and result.reason not in (
+            "llm_error",
+            "too_few",
+        ):
+            result, fixed_history, token_count = await self._auto_compact_once(
+                trigger="auto_tail_fallback", before_tokens=token_count.input_tokens, keep_recent=0
+            )
+
+        # Fail closed only under the paired per-run cap
+        # (--context-window-tokens + --max-output-tokens): never dispatch
+        # a request whose measured input exceeds the run's resolved
+        # maximum (equality is allowed). Without the cap, preserve the
+        # legacy behavior and let the provider accept or reject it.
+        if token_count.input_tokens > self.model_max_input_tokens and self.strict_context_budget:
+            raise LLMContextWindowExceededError(
+                f"Request needs {token_count.input_tokens} input tokens after automatic compaction, "
+                f"exceeding this run's resolved maximum input of {self.model_max_input_tokens}."
+            )
+        return fixed_history, token_count
+
+    def _context_usage_reminder_text(self, token_count: TokenCount) -> Optional[str]:
+        if not self.context_usage_reminders_enabled:
+            return None
+        reminder_text = build_context_usage_reminder(
+            input_tokens=token_count.input_tokens,
+            max_input_tokens=self.model_max_input_tokens,
+            compression_threshold=self.history_compression_threshold,
+        )
+        if reminder_text is not None and (
+            not self.strict_context_budget
+            or token_count.input_tokens + len(reminder_text) <= self.model_max_input_tokens
+        ):
+            return reminder_text
+        return None
+
+    async def _stream_assistant_message(
+        self,
+        fixed_history: MessageHistory,
+        token_count: TokenCount,
+        attempt: _StreamAttemptState,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        assert self.tool_collection is not None, "tool_collection must be initialized before streaming"
+        tool_collection = self.tool_collection
+        # ``LLMClient.stream`` is typed as ``AsyncContextManager | Coroutine[..., AsyncContextManager]]``
+        # because providers may define ``stream`` either way; every concrete
+        # provider is ``async def``, so the call is always a coroutine that we
+        # await into the context manager. Cast to the coroutine form for the type
+        # checker rather than awaiting the union directly.
+        self.background_needs_turn = False
+        self._announced_tool_execution_ids.clear()
+
+        def stream_setup() -> Coroutine[Any, Any, AbstractAsyncContextManager[Any]]:
+            return cast(
+                Coroutine[Any, Any, AbstractAsyncContextManager[Any]],
+                self.llm.stream(
+                    system=self.system_prompt,
+                    max_completion_tokens=self.model_completion_tokens,
+                    temperature=self.model_default_temperature,
+                    messages=fixed_history,
+                    model=self.primary_model_config.model,
+                    tools=tool_collection.get_tool_list(),
+                    thinking=self.primary_model_config.thinking_effort,
+                    hosted_web_search=self.hosted_web_search_active,
+                    server_tools=self.server_tools or None,
+                    # The strict per-run budget rechecks this request inside
+                    # the client; hand it the count already taken for the
+                    # gauge (same history) so it is not counted twice.
+                    _precomputed_input_tokens=token_count.input_tokens,
+                ),
+            )
+
+        async with self._open_stream_with_stall_guard(stream_setup) as (stream, stream_state):
+            # A silent stream is bounded by the stall guard rather than by the
+            # transport read timeout: it knows whether anything ever arrived,
+            # reports a countdown while waiting, and fails with an actionable
+            # error instead of a bare socket timeout.
+            async for event in self._iter_stream_with_stall_guard(stream, state=stream_state):
+                async for chunk in self._stream_event_chunks(event, attempt):
+                    yield chunk
+
+        attempt.assistant_message = await stream.get_final_message()
+
+    async def _stream_event_chunks(
+        self, event: Any, attempt: _StreamAttemptState
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        if event.type == "text":
+            finished_thinking = attempt.finish_thinking()
+            if finished_thinking is not None:
+                yield finished_thinking
+
+            attempt.current_response += event.text
+
+            if attempt.current_response and (
+                not attempt.response_started or len(attempt.current_response) >= self.STREAM_FLUSH_CHARS
+            ):
+                yield attempt.chunk("response", attempt.current_response, False, attempt.response_uuid)
+                attempt.current_response = ""
+                attempt.response_started = True
+
+        elif event.type == "thinking" and event.thinking:
+            if attempt.response_started or attempt.current_response:
+                yield attempt.finish_response(rotate_uuid=True)
+
+            attempt.current_thinking += event.thinking
+
+            if not attempt.thinking_started or len(attempt.current_thinking) >= self.STREAM_FLUSH_CHARS:
+                attempt.thinking_started = True
+                yield attempt.chunk("thinking", attempt.current_thinking, False, attempt.thinking_uuid)
+                attempt.current_thinking = ""
+
+        elif event.type == "tool_use_start" and event.tool_call_delta:
+            # Flush accumulated text first so the user doesn't have to wait for it.
+            yield attempt.finish_response()
+            await self.on_tool_use_start(event.tool_call_delta)
+
+        elif event.type == "hosted_tool_call" and event.tool_call_delta:
+            # A server-side web_search call completed on the
+            # provider's infrastructure — no local execution.
+            # Surface it as a normal tool_call/tool_result pair
+            # so every transcript view renders it.
+            #
+            # Close the current thinking/response segment first
+            # and rotate both uuids: transcript consumers key
+            # streamed entries by uuid, so without rotation the
+            # post-search reasoning folds into the bubble above
+            # these rows instead of opening a new one below
+            # them. Guards mirror the end-of-stream flushes: an
+            # unopened thinking segment yields nothing, while
+            # the response flush is unconditional (an empty
+            # complete response chunk is a documented no-op for
+            # every consumer) so a partially streamed response
+            # entry is never stranded incomplete by rotation.
+            finished_thinking = attempt.finish_thinking()
+            if finished_thinking is not None:
+                yield finished_thinking
+            yield attempt.finish_response(rotate_uuid=True)
+            await self._emit_hosted_tool_call(event.tool_call_delta)
+            attempt.rendered_output = True
+
+    async def _finish_assistant_response(self, assistant_message: Message, req_start: float) -> Optional[str]:
+        self._normalize_freeform_tool_calls(assistant_message)
+        self._update_context_residual(assistant_message)
+        assistant_message.usage_metadata["edit_protocol"] = self.edit_protocol.value
+        response_output_tokens = get_output_tokens(
+            assistant_message.usage_metadata,
+            self.primary_model_config.provider.value,
+        )
+        self.total_tokens_used += response_output_tokens
+        if self._accounting_reservation is not None:
+            self._accounting_reservation.report_total(self.total_tokens_used)
+        stop_reason = assistant_message.stop_reason
+        await self.emitter.llm_request(
+            "end",
+            provider=self.primary_model_config.provider.value,
+            model=self.primary_model_config.model,
+            elapsed_s=round(time.monotonic() - req_start, 2),
+            stop_reason=stop_reason,
+        )
+        # DeepSeek reports a SERVER-side output cutoff as a clean finish;
+        # the clamped wire cap should always fire first as an honest
+        # "max_tokens" stop. A response landing at/near the cap without
+        # one was likely truncated silently — surface it in the
+        # trajectory (log_message event) since the stop reason cannot be
+        # recovered.
+        if (
+            self.deepseek_wire_output_cap is not None
+            and stop_reason != "max_tokens"
+            and response_output_tokens >= self.deepseek_wire_output_cap - self.DEEPSEEK_OUTPUT_CAP_SLACK
+        ):
+            await self.log_warning(
+                f"DeepSeek response used {response_output_tokens} output tokens — at or near "
+                f"the {self.deepseek_wire_output_cap}-token output cap — but reported "
+                f"stop_reason={stop_reason!r}; the output was likely truncated server-side.",
+                sender=self.agent_name,
+            )
+        return stop_reason
+
+    def _reset_turn_guard_budgets(
+        self,
+        assistant_message: Message,
+        stop_reason: Optional[str],
+        silent_turn_nudges: int,
+        truncated_turn_nudges: int,
+    ) -> tuple[int, int]:
+        # A response with a tool call or visible text resets the silent-turn
+        # budget: the cap measures only consecutive silence. A response not cut
+        # off at the output limit resets the truncation budget similarly.
+        if not self._is_silent_turn(assistant_message):
+            silent_turn_nudges = 0
+        if stop_reason != "max_tokens":
+            truncated_turn_nudges = 0
+        return silent_turn_nudges, truncated_turn_nudges
+
+    async def _process_tool_call_batch(self, assistant_message: Message) -> tuple[List[ToolResult], bool]:
+        await self.log_info(f"Received {len(assistant_message.tool_calls)} tool call(s)", sender=self.agent_name)
+        try:
+            return await self.process_tool_calls(assistant_message.tool_calls), True
+        except asyncio.CancelledError:
+            # A background child can finish immediately after stop.
+            # Settle the interrupted batch before inserting its
+            # completion; never re-run interrupted tools.
+            await self._commit_tool_results(
+                [
+                    ToolResult(
+                        tool_use_id=call.id,
+                        content="Tool execution was interrupted. The tool was not re-run.",
+                        name=call.name,
+                        is_error=True,
+                        execution_id=call.execution_id,
+                        input_kind=call.input_kind,
+                    )
+                    for call in assistant_message.tool_calls
+                ]
+            )
+            raise
+        except Exception as ex:
+            error_message = f"Error processing tool calls: {str(ex)}"
+            await self.log_error(error_message, sender=self.agent_name)
+            error_responses = [
+                ToolResult(
+                    tool_use_id=tool_call.id,
+                    content=f"Failed to process tool calls: {str(ex)}",
+                    name=tool_call.name,
+                    is_error=True,
+                    execution_id=tool_call.execution_id,
+                    input_kind=tool_call.input_kind,
+                )
+                for tool_call in assistant_message.tool_calls
+            ]
+            return error_responses, False
+
+    def _tool_turn_should_stop(self, tools_succeeded: bool) -> bool:
+        if not tools_succeeded:
+            return False
+        if self.should_stop_after_tools():
+            return True
+        if self._hook_end_turn:
+            # A blocking PostToolUse hook asked to end the turn.
+            self._hook_end_turn = False
+            return True
+        return False
+
+    async def _advance_silent_turn_guard(
+        self,
+        stop_reason: Optional[str],
+        assistant_message: Message,
+        silent_turn_nudges: int,
+    ) -> tuple[Optional[str], int, Optional[Dict[str, Any]], bool]:
+        # Silent-turn guard: the model ended this iteration with no tool
+        # call and no visible text (reasoning-only or empty). Finalizing
+        # would report nothing, so re-prompt with an escalating reminder;
+        # after the cap, terminate the turn and surface the failure. Runs
+        # before the Stop hook: a nudged iteration is not a turn end, and
+        # clearing stop_reason makes the stop-hook block skip itself.
+        if stop_reason not in ["end_turn", "max_tokens", "stop_sequence"] or not self._is_silent_turn(
+            assistant_message
+        ):
+            return stop_reason, silent_turn_nudges, None, False
+
+        from .prompts import SILENT_TURN_EXHAUSTED_NOTICE, build_silent_turn_nudge
+
+        if silent_turn_nudges < self.MAX_SILENT_TURN_NUDGES:
+            silent_turn_nudges += 1
+            await self.emitter.llm_status(
+                "info",
+                f"Model returned no output — asking it to act ({silent_turn_nudges}/{self.MAX_SILENT_TURN_NUDGES})…",
+            )
+            await self._record_context_user_message(build_silent_turn_nudge(silent_turn_nudges))
+            return None, silent_turn_nudges, None, False
+
+        await self.log_warning(
+            f"Model ended {self.MAX_SILENT_TURN_NUDGES + 1} consecutive responses with "
+            "no tool call and no visible output; terminating the turn.",
+            sender=self.agent_name,
+        )
+        await self.emitter.llm_status(
+            "warning",
+            "Model returned no output after repeated reminders — ending the turn with no result.",
+        )
+        await self._record_context_user_message(SILENT_TURN_EXHAUSTED_NOTICE)
+        silent_exhausted_text = (
+            "[no output] The model ended its turn with no tool call and no visible "
+            f"message {self.MAX_SILENT_TURN_NUDGES + 1} times in a row despite "
+            "reminders. The turn was terminated without a result."
+        )
+        await self._record_synthetic_notice(silent_exhausted_text, "silent_turn_exhausted")
+        return (
+            stop_reason,
+            silent_turn_nudges,
+            {
+                "type": "response",
+                "content": silent_exhausted_text,
+                "complete": True,
+                "uuid": str(uuid.uuid4()),
+            },
+            True,
+        )
+
+    async def _advance_truncated_turn_guard(
+        self,
+        stop_reason: Optional[str],
+        assistant_message: Message,
+        truncated_turn_nudges: int,
+    ) -> tuple[Optional[str], int]:
+        # Truncated-turn guard: an honest "max_tokens" stop with visible
+        # text and no tool call means the reply was cut off mid-message
+        # (the silent-turn guard above owns the no-visible-output case
+        # and cleared stop_reason if it fired). Finalizing would deliver
+        # a partial answer, so ask the model to continue; after the cap,
+        # finalize with the partial output — unlike a silent turn there
+        # IS content worth delivering.
+        if stop_reason != "max_tokens" or assistant_message.tool_calls:
+            return stop_reason, truncated_turn_nudges
+
+        from .prompts import build_truncated_turn_nudge
+
+        if truncated_turn_nudges < self.MAX_TRUNCATED_TURN_NUDGES:
+            truncated_turn_nudges += 1
+            await self.emitter.llm_status(
+                "info",
+                "Response hit the output limit — asking the model to continue "
+                f"({truncated_turn_nudges}/{self.MAX_TRUNCATED_TURN_NUDGES})…",
+            )
+            await self._record_context_user_message(build_truncated_turn_nudge(truncated_turn_nudges))
+            return None, truncated_turn_nudges
+
+        await self.log_warning(
+            f"Model hit the output-token limit {self.MAX_TRUNCATED_TURN_NUDGES + 1} times "
+            "in a row; finalizing the turn with the partial output.",
+            sender=self.agent_name,
+        )
+        await self.emitter.llm_status(
+            "warning",
+            "Response still truncated after repeated continuation prompts — delivering the partial output.",
+        )
+        return stop_reason, truncated_turn_nudges
+
+    async def _maybe_override_stop(self, stop_reason: Optional[str], stop_overrides: int) -> tuple[Optional[str], int]:
+        # Stop hooks (main agent only). On a natural turn end, a hook may
+        # keep the agent working by blocking the stop and returning a reason.
+        if stop_reason not in ["end_turn", "max_tokens", "stop_sequence"] or self.sub_agent:
+            return stop_reason, stop_overrides
+        keep_working = await self._fire_stop_hook(stop_reason)
+        if keep_working is not None and stop_overrides < self.MAX_STOP_HOOK_OVERRIDES:
+            stop_overrides += 1
+            await self._record_context_user_message(keep_working)
+            return None, stop_overrides
+        return stop_reason, stop_overrides
+
+    async def _handle_loop_exception(
+        self,
+        ex: Exception,
+        attempt: _StreamAttemptState,
+        committing_history: bool,
+    ) -> tuple[List[Dict[str, Any]], Optional[Exception]]:
+        if isinstance(ex, LLMIncompleteResponseError) and attempt.rendered_output:
+            partial_message = ex.partial_message
+            if partial_message is not None:
+                self._normalize_freeform_tool_calls(partial_message)
+                self._update_context_residual(partial_message)
+                partial_message.usage_metadata["edit_protocol"] = self.edit_protocol.value
+                committing_history = True
+                try:
+                    await self._commit_assistant_message(partial_message)
+                except Exception as commit_error:
+                    raise LLMError(f"Session history commit failed: {commit_error}") from commit_error
+                finally:
+                    committing_history = False
+
+            chunks: List[Dict[str, Any]] = []
+            if attempt.thinking_started or attempt.current_thinking:
+                chunks.append(attempt.chunk("thinking", attempt.current_thinking, True, attempt.thinking_uuid))
+            chunks.append(attempt.chunk("response", attempt.current_response, True, attempt.response_uuid))
+            return chunks, ex
+        if committing_history:
+            # Keep the legacy LLMError boundary for recorder/host errors,
+            # but never classify a failed history projection as a
+            # retryable provider failure and issue another model request.
+            raise LLMError(f"Session history commit failed: {ex}") from ex
+        await self.handle_llm_error(ex)
+        return [], None
+
+    async def _finish_partial_interruption(self, ex: Exception, req_start: float) -> None:
+        await self.emitter.llm_request(
+            "end",
+            provider=self.primary_model_config.provider.value,
+            model=self.primary_model_config.model,
+            elapsed_s=round(time.monotonic() - req_start, 2),
+            stop_reason="interrupted",
+        )
+        await self.handle_llm_error(ex, continuing_partial=True)
+
+        from .prompts import build_interrupted_turn_nudge
+
+        await self._record_context_user_message(build_interrupted_turn_nudge(self._consecutive_llm_retries))
 
     # ------------------------------------------------------------------
     # Lifecycle
