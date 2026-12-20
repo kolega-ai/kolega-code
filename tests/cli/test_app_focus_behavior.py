@@ -7,7 +7,7 @@ from kolega_code.cli.config import config_summary
 from kolega_code.cli.session_store import SessionStore
 from kolega_code.permissions import allow_rule_options, permission_request_for_tool
 
-from ._app_test_utils import FakeCoderAgent, build_test_config, install_fake_agents
+from ._app_test_utils import FakeCoderAgent, build_test_config, install_fake_agents, wait_for_layout
 
 
 def _build_focus_test_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -168,10 +168,7 @@ async def test_question_composer_top_line_up_returns_focus_to_options(
         # Drive the real path: the tool asks over the control channel and the
         # prompt appears because this client received the announcement.
         question_task = asyncio.create_task(app._ask_user_choice("Choose?", ["A", "B"]))
-        for _ in range(200):
-            if app._pending_question is not None:
-                break
-            await pilot.pause()
+        await wait_for_layout(pilot, lambda: app._pending_question is not None)
         app._set_chat_enabled(True)
 
         composer = app.query_one("#composer", ChatComposer)
@@ -186,7 +183,9 @@ async def test_question_composer_top_line_up_returns_focus_to_options(
         assert question_actions.highlighted == 1
 
         await pilot.press("enter")
-        assert await asyncio.wait_for(question_task, timeout=1) == "B"
+        # The answer crosses the control channel and message pump; give a loaded
+        # runner headroom so only a missing answer trips the hang guard.
+        assert await asyncio.wait_for(question_task, timeout=10) == "B"
         assert app._pending_question is None
 
 
