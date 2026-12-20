@@ -8,7 +8,11 @@ import logging
 from typing import Any, TypeVar
 
 from kolega_code.cli.session_journal import SessionEvent, SessionJournal
-from kolega_code.cli.session_usage import derive_session_usage
+from kolega_code.cli.session_usage import (
+    SessionUsageFold,
+    _DuplicateSessionUsageEvent,
+    derive_session_usage,
+)
 from kolega_code.events import AgentEvent
 
 logger = logging.getLogger(__name__)
@@ -55,6 +59,11 @@ class UsagePresentation:
         self._closing = False
         self._closed = False
         self._last_usage: dict[str, Any] | None = None
+        self._usage_fold: SessionUsageFold | None = None
+        self._usage_event_count = 0
+        self._usage_last_event: SessionEvent | None = None
+        self._usage_source_seq = 0
+        self._usage_force_full = False
 
     async def start(self) -> None:
         # Startup cancellation must not finalize before the host drains accounting.
@@ -201,11 +210,48 @@ class UsagePresentation:
                 self._closed = True
                 return
 
+    def _read_full_snapshot(self, events: list[SessionEvent], live_run_id: str | None) -> tuple[int, dict[str, Any]]:
+        relevant = [event for event in events if event.event_type in _RELEVANT_EVENTS]
+        return max((event.seq for event in relevant), default=0), derive_session_usage(
+            relevant, live_run_id=live_run_id
+        )
+
     def _read_snapshot(self, live_run_id: str | None) -> tuple[int, dict[str, Any]]:
-        events = [
-            event for event in self._journal.read_events(repair_tail=False) if event.event_type in _RELEVANT_EVENTS
-        ]
-        return max((event.seq for event in events), default=0), derive_session_usage(events, live_run_id=live_run_id)
+        events = self._journal.read_events(repair_tail=False)
+        if self._usage_force_full:
+            return self._read_full_snapshot(events, live_run_id)
+        fold = self._usage_fold
+        start = 0
+        if fold is not None and self._usage_event_count <= len(events):
+            if self._usage_event_count == 0 or events[self._usage_event_count - 1] is self._usage_last_event:
+                start = self._usage_event_count
+            else:
+                fold = None
+        else:
+            fold = None
+        if fold is None:
+            fold = SessionUsageFold(live_run_id=live_run_id)
+            source_seq = 0
+        else:
+            source_seq = self._usage_source_seq
+        try:
+            for event in events[start:]:
+                if event.event_type not in _RELEVANT_EVENTS:
+                    continue
+                fold.add_event(event)
+                if event.seq > source_seq:
+                    source_seq = event.seq
+        except _DuplicateSessionUsageEvent:
+            self._usage_force_full = True
+            self._usage_fold = None
+            self._usage_event_count = 0
+            self._usage_last_event = None
+            return self._read_full_snapshot(events, live_run_id)
+        self._usage_fold = fold
+        self._usage_event_count = len(events)
+        self._usage_last_event = events[-1] if events else None
+        self._usage_source_seq = source_seq
+        return source_seq, fold.result(live_run_id=live_run_id)
 
     async def _refresh(self) -> None:
         try:

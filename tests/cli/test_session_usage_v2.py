@@ -12,6 +12,7 @@ from kolega_code.cli.session_usage import (
     LLM_RUN_FINISHED_EVENT,
     LLM_RUN_STARTED_EVENT,
     LLM_USAGE_OBSERVED_EVENT,
+    SessionUsageFold,
     derive_session_usage,
 )
 from kolega_code.llm.usage import normalize_usage
@@ -364,3 +365,26 @@ def test_malformed_close_cannot_certify_a_crashed_empty_run(tmp_path):
     assert result["coverage"]["malformed_facts"] == 1
     assert result["coverage"]["unclosed_runs"] == 1
     assert result["coverage"]["full"] is False
+
+
+def test_incremental_fold_matches_full_derive_after_each_event_and_live_run_change(tmp_path):
+    _, _, journal = _store(tmp_path)
+    _marker(journal)
+    _fact(journal, LLM_REQUEST_STARTED_EVENT, state="open", revision=0)
+    _fact(
+        journal,
+        state="failed",
+        revision=1,
+        observation={"input_tokens": 9, "complete": False},
+        cost=_cost("0.1", source="estimated", complete=False),
+    )
+    _fact(journal, LLM_USAGE_OBSERVED_EVENT, state="responded", revision=3, usage=_usage(12, 7), cost=_cost("0.4"))
+    _fact(journal, LLM_USAGE_OBSERVED_EVENT, revision=2, usage=_usage(100, 100), cost=_cost("99"))
+    _finish(journal)
+    events = journal.read_events()
+    fold = SessionUsageFold(live_run_id="run")
+    for index, event in enumerate(events):
+        fold.add_event(event)
+        prefix = events[: index + 1]
+        for live_run_id in ("run", None):
+            assert fold.result(live_run_id=live_run_id) == derive_session_usage(prefix, live_run_id=live_run_id)

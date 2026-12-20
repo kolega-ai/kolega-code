@@ -6,7 +6,7 @@ import asyncio
 import copy
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Generator, Iterable, Literal, Optional, TypeVar
@@ -650,141 +650,182 @@ class _FoldedRequest:
     terminal: bool = False
 
 
-def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optional[str] = None) -> dict[str, Any]:
-    """Fold immutable recorded evidence, never current prices or replayed history."""
-    event_list = list({event.event_id: event for event in events}.values())
-    facts: dict[tuple[str, str], _FoldedRequest] = {}
-    runs: dict[tuple[str, str], dict[str, Any]] = {}
-    finished: dict[tuple[str, str], dict[str, Any]] = {}
-    boundary_facts: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    finish_failures: dict[tuple[str, str], int] = {}
-    finish_expected: dict[tuple[str, str], int] = {}
-    conflicts: set[tuple[str, str]] = set()
-    malformed = 0
-    fact_types = (LLM_REQUEST_STARTED_EVENT, LLM_REQUEST_SETTLED_EVENT, LLM_USAGE_OBSERVED_EVENT)
-    fact_turns: set[tuple[str, Optional[str]]] = set()
-    identities: list[Optional[tuple[str, str]]] = [None] * len(event_list)
-    call_runs: dict[str, set[str]] = {}
-    turn_events: list[tuple[str, Optional[tuple[str, str]]]] = []
-    legacy_candidates: list[tuple[int, SessionEvent]] = []
-    legacy_types = (LLM_MESSAGE_EVENT, LLM_REQUEST_FAILED_EVENT, "assistant.message")
-    for index, event in enumerate(event_list):
-        payload = event.payload
-        event_type = event.event_type
-        key = None
-        if "request_id" in payload or "llm_call_id" in payload or "message" in payload:
-            request_id_value = payload.get("request_id")
-            run_id_value = payload.get("run_id")
-            if (
-                isinstance(request_id_value, str)
-                and request_id_value
-                and isinstance(run_id_value, str)
-                and run_id_value
-            ):
-                key = (run_id_value, request_id_value)
-            else:
-                key = _identity(payload)
-            identities[index] = key
-            if key is not None and key[0]:
-                runs_for_call = call_runs.get(key[1])
-                if runs_for_call is None:
-                    runs_for_call = set()
-                    call_runs[key[1]] = runs_for_call
-                runs_for_call.add(key[0])
-        if event_type in (LLM_RUN_STARTED_EVENT, LLM_RUN_FINISHED_EVENT):
-            boundary = _boundary(payload)
-            turn_events.append((event_type, boundary))
-            if boundary is None:
-                malformed += 1
-                continue
-            if event_type == LLM_RUN_FINISHED_EVENT:
-                run_counts = payload.get("counts")
-                expected = run_counts.get("requests") if isinstance(run_counts, dict) else None
-                failures = payload.get("persist_failures", 0)
-                if type(expected) is not int or expected < 0 or type(failures) is not int or failures < 0:
-                    malformed += 1
-                    continue
-                finish_failures[boundary] = max(finish_failures.get(boundary, 0), failures)
-                finish_expected[boundary] = max(finish_expected.get(boundary, 0), expected)
-            target = runs if event_type == LLM_RUN_STARTED_EVENT else finished
-            if boundary in target and target[boundary] != payload:
-                conflicts.add(boundary)
-            target.setdefault(boundary, payload)
-        elif event_type in fact_types:
-            boundary = _boundary(payload)
-            revision = _revision(payload)
-            if key is None or boundary is None or revision < 0:
-                malformed += 1
-                continue
-            boundary_identities = boundary_facts.get(boundary)
-            if boundary_identities is None:
-                boundary_identities = set()
-                boundary_facts[boundary] = boundary_identities
-            boundary_identities.add(key)
-            fact_turns.add((event.epoch_id, event.turn_id))
-            request = facts.get(key)
-            if request is None:
-                request = _FoldedRequest(payload)
-                facts[key] = request
-            if event_type == LLM_REQUEST_SETTLED_EVENT and not request.terminal:
-                request.state = _state(payload.get("state"), "abandoned")
-                if request.state == "open" or payload.get("state") not in (
-                    "responded",
-                    "failed",
-                    "cancelled",
-                    "abandoned",
-                ):
-                    malformed += 1
-                    request.state = "abandoned"
-                request.terminal = True
-            if revision >= request.revision:
-                if "usage" in payload and "observation" not in payload:
-                    request.payload = {**request.payload, "observation": None}
-                request.payload = {**request.payload, **payload}
-                request.revision = revision
-        elif event_type == "turn.started":
-            turn_events.append((event_type, None))
-        if event_type in legacy_types:
-            legacy_candidates.append((index, event))
+_COUNT_FIELDS = (
+    "requests",
+    "responses",
+    "reported",
+    "unreported",
+    "failed",
+    "open",
+    "abandoned",
+    "partial",
+    "missing",
+)
 
-    counts = {
-        name: 0
-        for name in (
-            "requests",
-            "responses",
-            "reported",
-            "unreported",
-            "failed",
-            "open",
-            "abandoned",
-            "partial",
-            "missing",
-        )
-    }
-    sums = {name: 0 for name in _TOKEN_SUM_FIELDS}
-    known = {name: 0 for name in _TOKEN_SUM_FIELDS}
-    detail = {
-        "reported_missing_cache_read": 0,
-        "reported_missing_cache_write": 0,
-        "reported_missing_reasoning": 0,
-    }
-    rows: dict[tuple[str, str], dict[str, Any]] = {}
-    money: dict[str, dict[str, Any]] = {}
-    credits: dict[str, dict[str, Any]] = {}
-    cost_counts = {"reported": 0, "estimated": 0, "missing": 0, "partial": 0}
 
-    def fold_cost(payload: dict[str, Any], row: dict[str, Any]) -> None:
+class _DuplicateSessionUsageEvent(ValueError):
+    """The accumulator only accepts appended events with fresh IDs."""
+
+
+class _ExactDecimalSum:
+    """Decimal total that preserves the trailing-zero scale sequential addition has."""
+
+    __slots__ = ("_total", "_count", "_exponents")
+
+    def __init__(self) -> None:
+        self._total = Decimal(0)
+        self._count = 0
+        self._exponents: dict[int, int] = {}
+
+    def clone(self) -> "_ExactDecimalSum":
+        other = _ExactDecimalSum.__new__(_ExactDecimalSum)
+        other._total = self._total
+        other._count = self._count
+        other._exponents = dict(self._exponents)
+        return other
+
+    @property
+    def count(self) -> int:
+        return self._count
+
+    def add(self, value: Decimal, sign: int) -> None:
+        exponent = int(value.as_tuple().exponent)
+        if sign > 0:
+            self._total += value
+            self._count += 1
+            self._exponents[exponent] = self._exponents.get(exponent, 0) + 1
+            return
+        self._total -= value
+        self._count -= 1
+        remaining = self._exponents[exponent] - 1
+        if remaining:
+            self._exponents[exponent] = remaining
+        else:
+            del self._exponents[exponent]
+
+    def value(self) -> Decimal:
+        exponent = min(0, min(self._exponents)) if self._exponents else 0
+        total = self._total
+        if total.as_tuple().exponent == exponent:
+            return total
+        digits = len(total.as_tuple().digits)
+        with localcontext() as ctx:
+            ctx.prec = max(28, digits + abs(exponent) + abs(int(total.as_tuple().exponent)) + 4)
+            return total.quantize(Decimal((0, (1,), exponent)))
+
+
+class _CostRow:
+    __slots__ = ("reported", "estimated", "requests", "reported_requests", "estimated_requests", "token_cost_subtotal")
+
+    def __init__(self) -> None:
+        self.reported = _ExactDecimalSum()
+        self.estimated = _ExactDecimalSum()
+        self.requests = 0
+        self.reported_requests = 0
+        self.estimated_requests = 0
+        self.token_cost_subtotal: Optional[_ExactDecimalSum] = None
+
+    def clone(self) -> "_CostRow":
+        other = _CostRow.__new__(_CostRow)
+        other.reported = self.reported.clone()
+        other.estimated = self.estimated.clone()
+        other.requests = self.requests
+        other.reported_requests = self.reported_requests
+        other.estimated_requests = self.estimated_requests
+        other.token_cost_subtotal = self.token_cost_subtotal.clone() if self.token_cost_subtotal is not None else None
+        return other
+
+
+class _UsageSummary:
+    """Mutable aggregate state updated as fact payloads are added or superseded."""
+
+    __slots__ = ("counts", "sums", "known", "detail", "rows", "money", "credits", "cost_counts")
+
+    def __init__(self) -> None:
+        self.counts = {name: 0 for name in _COUNT_FIELDS}
+        self.sums = {name: 0 for name in _TOKEN_SUM_FIELDS}
+        self.known = {name: 0 for name in _TOKEN_SUM_FIELDS}
+        self.detail = {
+            "reported_missing_cache_read": 0,
+            "reported_missing_cache_write": 0,
+            "reported_missing_reasoning": 0,
+        }
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.money: dict[str, _CostRow] = {}
+        self.credits: dict[str, _CostRow] = {}
+        self.cost_counts = {"reported": 0, "estimated": 0, "missing": 0, "partial": 0}
+
+    def _new_row(self) -> dict[str, Any]:
+        return {
+            **{k: 0 for k in self.counts},
+            **{k: 0 for k in self.sums},
+            "known_requests": {name: 0 for name in _TOKEN_SUM_FIELDS},
+            "cost_counts": {name: 0 for name in self.cost_counts},
+            "money": {},
+            "credits": {},
+        }
+
+    def clone(self) -> "_UsageSummary":
+        other = _UsageSummary.__new__(_UsageSummary)
+        other.counts = dict(self.counts)
+        other.sums = dict(self.sums)
+        other.known = dict(self.known)
+        other.detail = dict(self.detail)
+        other.cost_counts = dict(self.cost_counts)
+        other.money = {denomination: row.clone() for denomination, row in self.money.items()}
+        other.credits = {denomination: row.clone() for denomination, row in self.credits.items()}
+        other.rows = {}
+        for key, row in self.rows.items():
+            other.rows[key] = {
+                **{name: row[name] for name in self.counts},
+                **{name: row[name] for name in self.sums},
+                "known_requests": dict(row["known_requests"]),
+                "cost_counts": dict(row["cost_counts"]),
+                "money": {denomination: item.clone() for denomination, item in row["money"].items()},
+                "credits": {denomination: item.clone() for denomination, item in row["credits"].items()},
+            }
+        return other
+
+    @staticmethod
+    def _adjust_cost_bucket(
+        bucket: dict[str, _CostRow],
+        denomination: str,
+        source_key: str,
+        requests_key: str,
+        amount: Decimal,
+        token_subtotal: Optional[Decimal],
+        sign: int,
+    ) -> None:
+        row = bucket.get(denomination)
+        if row is None:
+            row = _CostRow()
+            bucket[denomination] = row
+        if source_key == "reported":
+            row.reported.add(amount, sign)
+        else:
+            row.estimated.add(amount, sign)
+        row.requests += sign
+        if requests_key == "reported_requests":
+            row.reported_requests += sign
+        else:
+            row.estimated_requests += sign
+        if token_subtotal is not None:
+            if row.token_cost_subtotal is None:
+                row.token_cost_subtotal = _ExactDecimalSum()
+            row.token_cost_subtotal.add(token_subtotal, sign)
+            if row.token_cost_subtotal.count == 0:
+                row.token_cost_subtotal = None
+        if row.requests == 0:
+            del bucket[denomination]
+
+    def _apply_cost(self, payload: dict[str, Any], row: dict[str, Any], sign: int) -> None:
         cost = payload.get("cost")
         if not isinstance(cost, dict):
             observation = payload.get("observation")
             cost = observation.get("cost") if isinstance(observation, dict) else None
-        targets = (
-            (cost_counts, money, credits),
-            (row["cost_counts"], row["money"], row["credits"]),
-        )
         if not isinstance(cost, dict):
-            for cost_counts_target, _, _ in targets:
-                cost_counts_target["missing"] += 1
+            self.cost_counts["missing"] += sign
+            row["cost_counts"]["missing"] += sign
             return
         source = cost.get("source")
         amount = _amount(cost.get("amount"))
@@ -800,8 +841,8 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
             or not isinstance(denomination, str)
             or not denomination
         ):
-            for cost_counts_target, _, _ in targets:
-                cost_counts_target["missing"] += 1
+            self.cost_counts["missing"] += sign
+            row["cost_counts"]["missing"] += sign
             return
         non_monetary = bool(
             cost.get("kind") in ("credits", "credit")
@@ -823,43 +864,23 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
         )
         source_key = "reported" if source == "provider_reported" else "estimated"
         requests_key = "reported_requests" if source == "provider_reported" else "estimated_requests"
-        for cost_counts_target, money_target, credits_target in targets:
-            target = credits_target if non_monetary else money_target
-            cost_row = target.get(denomination)
-            if cost_row is None:
-                cost_row = {
-                    "reported": Decimal(0),
-                    "estimated": Decimal(0),
-                    "requests": 0,
-                    "reported_requests": 0,
-                    "estimated_requests": 0,
-                }
-                target[denomination] = cost_row
-            cost_row[source_key] += amount
-            cost_row["requests"] += 1
-            cost_row[requests_key] += 1
-            if token_subtotal is not None:
-                cost_row["token_cost_subtotal"] = cost_row.get("token_cost_subtotal", Decimal(0)) + token_subtotal
-            cost_counts_target[source_key] += 1
+        global_bucket = self.credits if non_monetary else self.money
+        row_bucket = row["credits"] if non_monetary else row["money"]
+        for cost_counts_target, bucket in ((self.cost_counts, global_bucket), (row["cost_counts"], row_bucket)):
+            self._adjust_cost_bucket(bucket, denomination, source_key, requests_key, amount, token_subtotal, sign)
+            cost_counts_target[source_key] += sign
             if partial_cost:
-                cost_counts_target["partial"] += 1
+                cost_counts_target["partial"] += sign
 
-    def fold(payload: dict[str, Any], state: str) -> None:
+    def apply_contribution(self, payload: dict[str, Any], state: str, sign: int) -> None:
         values, raw = _token_evidence(payload)
         provider = str(raw.get("provider") or payload.get("provider") or "unknown")
         model = str(raw.get("model") or payload.get("model") or "unknown")
         row_key = (provider, model)
-        row = rows.get(row_key)
+        row = self.rows.get(row_key)
         if row is None:
-            row = {
-                **{k: 0 for k in counts},
-                **{k: 0 for k in sums},
-                "known_requests": {name: 0 for name in _TOKEN_SUM_FIELDS},
-                "cost_counts": {name: 0 for name in cost_counts},
-                "money": {},
-                "credits": {},
-            }
-            rows[row_key] = row
+            row = self._new_row()
+            self.rows[row_key] = row
         complete = (
             raw.get("complete") is not False
             and values["input_tokens"] is not None
@@ -868,196 +889,428 @@ def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optiona
         )
         partial = not complete and any(value is not None for value in values.values())
         outcome = _OUTCOMES[state]
-        for target in (counts, row):
-            target["requests"] += 1
-            target[outcome] += 1
-            target["reported"] += int(complete)
-            target["unreported"] += int(state == "responded" and not complete)
-            target["partial"] += int(partial)
-            target["missing"] += int(not complete and not partial)
+        for target in (self.counts, row):
+            target["requests"] += sign
+            target[outcome] += sign
+            target["reported"] += sign * int(complete)
+            target["unreported"] += sign * int(state == "responded" and not complete)
+            target["partial"] += sign * int(partial)
+            target["missing"] += sign * int(not complete and not partial)
         for name, value in values.items():
             if value is not None:
-                sums[name] += value
-                row[name] += value
-                known[name] += 1
-                row["known_requests"][name] += 1
+                self.sums[name] += sign * value
+                row[name] += sign * value
+                self.known[name] += sign
+                row["known_requests"][name] += sign
         if complete:
-            detail["reported_missing_cache_read"] += int(values["cache_read_input_tokens"] is None)
-            detail["reported_missing_cache_write"] += int(values["cache_write_input_tokens"] is None)
-            detail["reported_missing_reasoning"] += int(values["reasoning_output_tokens"] is None)
-        fold_cost(payload, row)
+            self.detail["reported_missing_cache_read"] += sign * int(values["cache_read_input_tokens"] is None)
+            self.detail["reported_missing_cache_write"] += sign * int(values["cache_write_input_tokens"] is None)
+            self.detail["reported_missing_reasoning"] += sign * int(values["reasoning_output_tokens"] is None)
+        self._apply_cost(payload, row, sign)
+        if row["requests"] == 0:
+            del self.rows[row_key]
 
-    for (run_id, _), request in facts.items():
-        state = request.state if request.terminal else ("open" if run_id == live_run_id else "abandoned")
-        fold(request.payload, state)
 
-    legacy: dict[tuple[str, str], _FoldedRequest] = {}
-    legacy_identities: set[tuple[str, str]] = set()
-    legacy_events = 0
-    uncovered_assistant_turns: set[tuple[str, Optional[str]]] = set()
-    fact_ids = {request_id for _, request_id in facts}
-    ambiguous_legacy_ids: set[str] = set()
-    for index, event in legacy_candidates:
-        payload = event.payload
-        if payload.get("origin_type") == "synthetic":
-            continue
-        key = identities[index]
-        if key is not None and not key[0]:
-            candidates = call_runs.get(key[1], set())
-            if len(candidates) == 1:
-                key = (next(iter(candidates)), key[1])
-            elif len(candidates) > 1:
-                ambiguous_legacy_ids.add(key[1])
-        if key in facts or (key is not None and not key[0] and key[1] in fact_ids):
-            continue
-        legacy_events += 1
-        if event.event_type == "assistant.message":
-            uncovered_assistant_turns.add((event.epoch_id, event.turn_id))
-        if key is None:
-            message_id = payload.get("message_id")
-            key = ("legacy_message" if message_id else "legacy_event", str(message_id or event.event_id))
-            legacy_identities.add(key)
-        state = "failed" if event.event_type == LLM_REQUEST_FAILED_EVENT else "responded"
-        previous = legacy.get(key)
-        if previous is None:
-            legacy[key] = _FoldedRequest(payload, state)
-        else:
-            values, _ = _token_evidence(payload)
-            if any(value is not None for value in values.values()):
-                previous.payload = payload
-            if state == "failed":
-                previous.state = state
-    for request in legacy.values():
-        fold(request.payload, request.state)
-
-    active_run: Optional[tuple[str, str]] = None
-    pre_accounting_turns = 0
-    uninstrumented_turns = 0
-    legacy_turns = 0
-    seen_marker = False
-    for event_type, boundary in turn_events:
-        if event_type == LLM_RUN_STARTED_EVENT:
-            active_run = boundary if boundary in runs else None
-            seen_marker = True
-        elif event_type == LLM_RUN_FINISHED_EVENT and active_run in finished and boundary == active_run:
-            active_run = None
-        elif event_type == "turn.started":
-            if not seen_marker:
-                pre_accounting_turns += 1
-            if active_run is None:
-                uninstrumented_turns += 1
-            elif runs[active_run].get("accounting_version") != 2:
-                legacy_turns += 1
-    live_boundary = next((key for key in reversed(runs) if key[0] == live_run_id), None)
-    unclosed_runs = sum(
-        payload.get("accounting_version") == 2 and boundary not in finished and boundary != live_boundary
-        for boundary, payload in runs.items()
-    )
-    orphan_runs = len(set(boundary_facts).union(finished).difference(runs))
-    run_failures: dict[str, int] = {}
-    for (run_id, _), failures in finish_failures.items():
-        run_failures[run_id] = max(run_failures.get(run_id, 0), failures)
-    persist_failures = sum(run_failures.values())
-    lost_requests = 0
-    count_mismatches = 0
-    for boundary, expected in finish_expected.items():
-        actual = len(boundary_facts.get(boundary, ()))
-        lost_requests += max(0, expected - actual)
-        count_mismatches += int(actual > expected)
-    # A request cannot be certified by two sink-local boundaries.
-    request_boundaries: dict[tuple[str, str], int] = {}
-    duplicate_boundaries = 0
-    for boundary_identities in boundary_facts.values():
-        for identity in boundary_identities:
-            prior = request_boundaries.get(identity, 0)
-            if prior == 1:
-                duplicate_boundaries += 1
-            request_boundaries[identity] = prior + 1
-    malformed += len(conflicts) + count_mismatches + duplicate_boundaries
-    coverage = {
-        "accounted_runs": len(runs),
-        "pre_accounting_turns": pre_accounting_turns,
-        "uninstrumented_turns": uninstrumented_turns,
-        "legacy_turns": legacy_turns,
-        "legacy_requests": len(legacy),
-        "legacy_identity_requests": len(legacy_identities),
-        "legacy_events": legacy_events,
-        "ambiguous_legacy_ids": len(ambiguous_legacy_ids),
-        "uncovered_assistant_turns": len(uncovered_assistant_turns.difference(fact_turns)),
-        "unclosed_runs": unclosed_runs,
-        "orphan_runs": orphan_runs,
-        "malformed_facts": malformed,
-        "lost_requests": lost_requests,
-    }
-    coverage["full"] = (
-        (bool(runs) or counts["requests"] == 0)
-        and not persist_failures
-        and not any(value for name, value in coverage.items() if name != "accounted_runs")
-    )
-    for payload in runs.values():
-        if payload.get("accounting_version") != 2:
-            coverage["full"] = False
-
-    def cost_rows(source: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        return {
-            denomination: {
-                "reported": str(row["reported"]),
-                "estimated": str(row["estimated"]),
-                "total": str(row["reported"] + row["estimated"]),
-                "requests": row["requests"],
-                "reported_requests": row["reported_requests"],
-                "estimated_requests": row["estimated_requests"],
-                **({"token_cost_subtotal": str(row["token_cost_subtotal"])} if "token_cost_subtotal" in row else {}),
-            }
-            for denomination, row in sorted(source.items())
-        }
-
-    def cost_payload(
-        cost_counts: dict[str, int],
-        money: dict[str, dict[str, Any]],
-        credits: dict[str, dict[str, Any]],
-        request_counts: dict[str, Any],
-    ) -> dict[str, Any]:
-        return {
-            **cost_counts,
-            "missing_requests": cost_counts["missing"],
-            "partial_requests": cost_counts["partial"],
-            "currencies": cost_rows(money),
-            "non_monetary": cost_rows(credits),
-            "complete": (
-                bool(coverage["full"])
-                and not (
-                    cost_counts["missing"]
-                    or cost_counts["partial"]
-                    or request_counts["open"]
-                    or request_counts["abandoned"]
-                )
+def _cost_rows(source: dict[str, _CostRow]) -> dict[str, dict[str, Any]]:
+    return {
+        denomination: {
+            "reported": str(row.reported.value()),
+            "estimated": str(row.estimated.value()),
+            "total": str(row.reported.value() + row.estimated.value()),
+            "requests": row.requests,
+            "reported_requests": row.reported_requests,
+            "estimated_requests": row.estimated_requests,
+            **(
+                {"token_cost_subtotal": str(row.token_cost_subtotal.value())}
+                if row.token_cost_subtotal is not None
+                else {}
             ),
         }
+        for denomination, row in sorted(source.items())
+    }
 
-    costs = cost_payload(cost_counts, money, credits, counts)
-    breakdown = []
-    for (provider, model), row in sorted(rows.items()):
-        row_costs = cost_payload(row.pop("cost_counts"), row.pop("money"), row.pop("credits"), row)
-        breakdown.append({"provider": provider, "model": model, **row, "costs": row_costs})
-    persistence = {
-        "persist_failures": persist_failures,
-        "unclosed_runs": unclosed_runs,
-        "lost_requests": lost_requests,
-        "healthy": not (persist_failures or malformed or lost_requests or unclosed_runs or orphan_runs),
-    }
+
+def _cost_payload(
+    cost_counts: dict[str, int],
+    money: dict[str, _CostRow],
+    credits: dict[str, _CostRow],
+    request_counts: dict[str, Any],
+    *,
+    coverage_full: bool,
+) -> dict[str, Any]:
     return {
-        **counts,
-        **sums,
-        "breakdown": breakdown,
-        "coverage": coverage,
-        "detail": detail,
-        "known_fields": known,
-        "complete": bool(coverage["full"])
-        and not (counts["partial"] or counts["missing"] or counts["open"] or counts["abandoned"]),
-        "known_requests": known,
-        "detail_complete": {name: known[name] == counts["requests"] for name in _TOKEN_SUM_FIELDS[3:]},
-        "costs": costs,
-        "persist_failures": persist_failures,
-        "persistence": persistence,
+        **cost_counts,
+        "missing_requests": cost_counts["missing"],
+        "partial_requests": cost_counts["partial"],
+        "currencies": _cost_rows(money),
+        "non_monetary": _cost_rows(credits),
+        "complete": (
+            coverage_full
+            and not (
+                cost_counts["missing"]
+                or cost_counts["partial"]
+                or request_counts["open"]
+                or request_counts["abandoned"]
+            )
+        ),
     }
+
+
+class SessionUsageFold:
+    """Incremental session-usage projection over appended journal events.
+
+    ``derive_session_usage`` runs this over a complete event list. Long-lived
+    publishers feed only newly appended relevant events and read the projected
+    summary without rescanning history.
+    """
+
+    def __init__(self, *, live_run_id: Optional[str] = None) -> None:
+        self._live_run_id = live_run_id
+        self._event_ids: set[str] = set()
+        self._facts: dict[tuple[str, str], _FoldedRequest] = {}
+        self._fact_ids: set[str] = set()
+        self._runs: dict[tuple[str, str], dict[str, Any]] = {}
+        self._finished: dict[tuple[str, str], dict[str, Any]] = {}
+        self._boundary_facts: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        self._finish_failures: dict[tuple[str, str], int] = {}
+        self._finish_expected: dict[tuple[str, str], int] = {}
+        self._conflicts: set[tuple[str, str]] = set()
+        self._malformed = 0
+        self._fact_turns: set[tuple[str, Optional[str]]] = set()
+        self._call_runs: dict[str, set[str]] = {}
+        self._turn_events: list[tuple[str, Optional[tuple[str, str]]]] = []
+        self._legacy_candidates: list[tuple[SessionEvent, Optional[tuple[str, str]]]] = []
+        self._nonterminal: dict[str, set[tuple[str, str]]] = {}
+        self._summary = _UsageSummary()
+        self._summary_ready = False
+
+    def _effective_state(self, key: tuple[str, str], request: _FoldedRequest) -> str:
+        if request.terminal:
+            return request.state
+        return "open" if key[0] == self._live_run_id else "abandoned"
+
+    def add_event(self, event: SessionEvent) -> None:
+        if event.event_id in self._event_ids:
+            raise _DuplicateSessionUsageEvent(event.event_id)
+        self._event_ids.add(event.event_id)
+        payload = event.payload
+        event_type = event.event_type
+        key: Optional[tuple[str, str]] = None
+        if "request_id" in payload or "llm_call_id" in payload or "message" in payload:
+            request_id_value = payload.get("request_id")
+            run_id_value = payload.get("run_id")
+            if (
+                isinstance(request_id_value, str)
+                and request_id_value
+                and isinstance(run_id_value, str)
+                and run_id_value
+            ):
+                key = (run_id_value, request_id_value)
+            else:
+                key = _identity(payload)
+            if key is not None and key[0]:
+                runs_for_call = self._call_runs.get(key[1])
+                if runs_for_call is None:
+                    runs_for_call = set()
+                    self._call_runs[key[1]] = runs_for_call
+                runs_for_call.add(key[0])
+        if event_type in (LLM_RUN_STARTED_EVENT, LLM_RUN_FINISHED_EVENT):
+            boundary = _boundary(payload)
+            self._turn_events.append((event_type, boundary))
+            if boundary is None:
+                self._malformed += 1
+                return
+            if event_type == LLM_RUN_FINISHED_EVENT:
+                run_counts = payload.get("counts")
+                expected = run_counts.get("requests") if isinstance(run_counts, dict) else None
+                failures = payload.get("persist_failures", 0)
+                if type(expected) is not int or expected < 0 or type(failures) is not int or failures < 0:
+                    self._malformed += 1
+                    return
+                self._finish_failures[boundary] = max(self._finish_failures.get(boundary, 0), failures)
+                self._finish_expected[boundary] = max(self._finish_expected.get(boundary, 0), expected)
+            target = self._runs if event_type == LLM_RUN_STARTED_EVENT else self._finished
+            if boundary in target and target[boundary] != payload:
+                self._conflicts.add(boundary)
+            target.setdefault(boundary, payload)
+            return
+        if event_type in (LLM_REQUEST_STARTED_EVENT, LLM_REQUEST_SETTLED_EVENT, LLM_USAGE_OBSERVED_EVENT):
+            boundary = _boundary(payload)
+            revision = _revision(payload)
+            if key is None or boundary is None or revision < 0:
+                self._malformed += 1
+                return
+            boundary_identities = self._boundary_facts.get(boundary)
+            if boundary_identities is None:
+                boundary_identities = set()
+                self._boundary_facts[boundary] = boundary_identities
+            boundary_identities.add(key)
+            self._fact_turns.add((event.epoch_id, event.turn_id))
+            request = self._facts.get(key)
+            old_payload: Optional[dict[str, Any]] = None
+            old_state = "open"
+            old_terminal = False
+            if request is None:
+                request = _FoldedRequest(payload)
+                self._facts[key] = request
+                self._fact_ids.add(key[1])
+            else:
+                old_payload = request.payload
+                old_state = request.state
+                old_terminal = request.terminal
+                if not old_terminal:
+                    self._nonterminal.get(key[0], set()).discard(key)
+            if event_type == LLM_REQUEST_SETTLED_EVENT and not request.terminal:
+                request.state = _state(payload.get("state"), "abandoned")
+                if request.state == "open" or payload.get("state") not in (
+                    "responded",
+                    "failed",
+                    "cancelled",
+                    "abandoned",
+                ):
+                    self._malformed += 1
+                    request.state = "abandoned"
+                request.terminal = True
+            if revision >= request.revision:
+                if "usage" in payload and "observation" not in payload:
+                    request.payload = {**request.payload, "observation": None}
+                request.payload = {**request.payload, **payload}
+                request.revision = revision
+            if not request.terminal:
+                self._nonterminal.setdefault(key[0], set()).add(key)
+            if self._summary_ready:
+                new_state = self._effective_state(key, request)
+                if old_payload is not None:
+                    old_effective = (
+                        old_state if old_terminal else ("open" if key[0] == self._live_run_id else "abandoned")
+                    )
+                    if old_payload is not request.payload or old_effective != new_state:
+                        self._summary.apply_contribution(old_payload, old_effective, -1)
+                        self._summary.apply_contribution(request.payload, new_state, 1)
+                else:
+                    self._summary.apply_contribution(request.payload, new_state, 1)
+            return
+        if event_type == "turn.started":
+            self._turn_events.append((event_type, None))
+        if event_type in (LLM_MESSAGE_EVENT, LLM_REQUEST_FAILED_EVENT, "assistant.message"):
+            if payload.get("origin_type") == "synthetic":
+                return
+            # Empty-run legacy identities still count toward ambiguous IDs before
+            # being skipped, so only a fully identified fact match is permanent.
+            if key is not None and key[0] and key in self._facts:
+                return
+            self._legacy_candidates.append((event, key))
+
+    def _set_live_run_id(self, live_run_id: Optional[str]) -> None:
+        if live_run_id == self._live_run_id:
+            return
+        if not self._summary_ready:
+            self._live_run_id = live_run_id
+            return
+        previous = self._live_run_id
+        affected: set[tuple[str, str]] = set()
+        if previous is not None:
+            affected.update(self._nonterminal.get(previous, ()))
+        if live_run_id is not None:
+            affected.update(self._nonterminal.get(live_run_id, ()))
+        for key in affected:
+            request = self._facts.get(key)
+            if request is None or request.terminal:
+                continue
+            old_state = "open" if key[0] == previous else "abandoned"
+            new_state = "open" if key[0] == live_run_id else "abandoned"
+            if old_state != new_state:
+                self._summary.apply_contribution(request.payload, old_state, -1)
+                self._summary.apply_contribution(request.payload, new_state, 1)
+        self._live_run_id = live_run_id
+
+    def _legacy_summary(self, base: _UsageSummary) -> tuple[_UsageSummary, dict[str, Any]]:
+        legacy: dict[tuple[str, str], _FoldedRequest] = {}
+        legacy_identities: set[tuple[str, str]] = set()
+        legacy_events = 0
+        uncovered_assistant_turns: set[tuple[str, Optional[str]]] = set()
+        ambiguous_legacy_ids: set[str] = set()
+        for event, stored_key in self._legacy_candidates:
+            payload = event.payload
+            if payload.get("origin_type") == "synthetic":
+                continue
+            key = stored_key
+            if key is not None and not key[0]:
+                candidates = self._call_runs.get(key[1], set())
+                if len(candidates) == 1:
+                    key = (next(iter(candidates)), key[1])
+                elif len(candidates) > 1:
+                    ambiguous_legacy_ids.add(key[1])
+            if key in self._facts or (key is not None and not key[0] and key[1] in self._fact_ids):
+                continue
+            legacy_events += 1
+            if event.event_type == "assistant.message":
+                uncovered_assistant_turns.add((event.epoch_id, event.turn_id))
+            if key is None:
+                message_id = payload.get("message_id")
+                key = ("legacy_message" if message_id else "legacy_event", str(message_id or event.event_id))
+                legacy_identities.add(key)
+            state = "failed" if event.event_type == LLM_REQUEST_FAILED_EVENT else "responded"
+            previous = legacy.get(key)
+            if previous is None:
+                legacy[key] = _FoldedRequest(payload, state)
+            else:
+                values, _ = _token_evidence(payload)
+                if any(value is not None for value in values.values()):
+                    previous.payload = payload
+                if state == "failed":
+                    previous.state = state
+        summary = base.clone()
+        for request in legacy.values():
+            summary.apply_contribution(request.payload, request.state, 1)
+        return summary, {
+            "legacy_requests": len(legacy),
+            "legacy_identity_requests": len(legacy_identities),
+            "legacy_events": legacy_events,
+            "ambiguous_legacy_ids": len(ambiguous_legacy_ids),
+            "uncovered_assistant_turns": len(uncovered_assistant_turns.difference(self._fact_turns)),
+        }
+
+    def result(self, *, live_run_id: Optional[str] = None) -> dict[str, Any]:
+        if not self._summary_ready:
+            self._live_run_id = live_run_id
+            self._summary = _UsageSummary()
+            for (run_id, _), request in self._facts.items():
+                state = self._effective_state((run_id, _), request)
+                self._summary.apply_contribution(request.payload, state, 1)
+            self._summary_ready = True
+        else:
+            self._set_live_run_id(live_run_id)
+        if self._legacy_candidates:
+            summary, legacy_metrics = self._legacy_summary(self._summary)
+        else:
+            summary = self._summary
+            legacy_metrics = {
+                "legacy_requests": 0,
+                "legacy_identity_requests": 0,
+                "legacy_events": 0,
+                "ambiguous_legacy_ids": 0,
+                "uncovered_assistant_turns": 0,
+            }
+        active_run: Optional[tuple[str, str]] = None
+        pre_accounting_turns = 0
+        uninstrumented_turns = 0
+        legacy_turns = 0
+        seen_marker = False
+        for event_type, boundary in self._turn_events:
+            if event_type == LLM_RUN_STARTED_EVENT:
+                active_run = boundary if boundary in self._runs else None
+                seen_marker = True
+            elif event_type == LLM_RUN_FINISHED_EVENT and active_run in self._finished and boundary == active_run:
+                active_run = None
+            elif event_type == "turn.started":
+                if not seen_marker:
+                    pre_accounting_turns += 1
+                if active_run is None:
+                    uninstrumented_turns += 1
+                elif self._runs[active_run].get("accounting_version") != 2:
+                    legacy_turns += 1
+        live_boundary = next((key for key in reversed(self._runs) if key[0] == live_run_id), None)
+        unclosed_runs = sum(
+            payload.get("accounting_version") == 2 and boundary not in self._finished and boundary != live_boundary
+            for boundary, payload in self._runs.items()
+        )
+        orphan_runs = len(set(self._boundary_facts).union(self._finished).difference(self._runs))
+        run_failures: dict[str, int] = {}
+        for (run_id, _), failures in self._finish_failures.items():
+            run_failures[run_id] = max(run_failures.get(run_id, 0), failures)
+        persist_failures = sum(run_failures.values())
+        lost_requests = 0
+        count_mismatches = 0
+        for boundary, expected in self._finish_expected.items():
+            actual = len(self._boundary_facts.get(boundary, ()))
+            lost_requests += max(0, expected - actual)
+            count_mismatches += int(actual > expected)
+        request_boundaries: dict[tuple[str, str], int] = {}
+        duplicate_boundaries = 0
+        for boundary_identities in self._boundary_facts.values():
+            for identity in boundary_identities:
+                prior = request_boundaries.get(identity, 0)
+                if prior == 1:
+                    duplicate_boundaries += 1
+                request_boundaries[identity] = prior + 1
+        malformed = self._malformed + len(self._conflicts) + count_mismatches + duplicate_boundaries
+        coverage = {
+            "accounted_runs": len(self._runs),
+            "pre_accounting_turns": pre_accounting_turns,
+            "uninstrumented_turns": uninstrumented_turns,
+            "legacy_turns": legacy_turns,
+            "legacy_requests": legacy_metrics["legacy_requests"],
+            "legacy_identity_requests": legacy_metrics["legacy_identity_requests"],
+            "legacy_events": legacy_metrics["legacy_events"],
+            "ambiguous_legacy_ids": legacy_metrics["ambiguous_legacy_ids"],
+            "uncovered_assistant_turns": legacy_metrics["uncovered_assistant_turns"],
+            "unclosed_runs": unclosed_runs,
+            "orphan_runs": orphan_runs,
+            "malformed_facts": malformed,
+            "lost_requests": lost_requests,
+        }
+        coverage["full"] = (
+            (bool(self._runs) or summary.counts["requests"] == 0)
+            and not persist_failures
+            and not any(value for name, value in coverage.items() if name != "accounted_runs")
+        )
+        for payload in self._runs.values():
+            if payload.get("accounting_version") != 2:
+                coverage["full"] = False
+        counts = summary.counts
+        sums = summary.sums
+        known_out = dict(summary.known)
+        detail_out = dict(summary.detail)
+        costs = _cost_payload(
+            summary.cost_counts,
+            summary.money,
+            summary.credits,
+            counts,
+            coverage_full=bool(coverage["full"]),
+        )
+        breakdown = []
+        for (provider, model), row in sorted(summary.rows.items()):
+            row_body = {
+                **{name: row[name] for name in counts},
+                **{name: row[name] for name in sums},
+                "known_requests": dict(row["known_requests"]),
+            }
+            row_costs = _cost_payload(
+                row["cost_counts"],
+                row["money"],
+                row["credits"],
+                row_body,
+                coverage_full=bool(coverage["full"]),
+            )
+            breakdown.append({"provider": provider, "model": model, **row_body, "costs": row_costs})
+        persistence = {
+            "persist_failures": persist_failures,
+            "unclosed_runs": unclosed_runs,
+            "lost_requests": lost_requests,
+            "healthy": not (persist_failures or malformed or lost_requests or unclosed_runs or orphan_runs),
+        }
+        return {
+            **dict(counts),
+            **dict(sums),
+            "breakdown": breakdown,
+            "coverage": coverage,
+            "detail": detail_out,
+            "known_fields": known_out,
+            "complete": bool(coverage["full"])
+            and not (counts["partial"] or counts["missing"] or counts["open"] or counts["abandoned"]),
+            "known_requests": known_out,
+            "detail_complete": {name: known_out[name] == counts["requests"] for name in _TOKEN_SUM_FIELDS[3:]},
+            "costs": costs,
+            "persist_failures": persist_failures,
+            "persistence": persistence,
+        }
+
+
+def derive_session_usage(events: Iterable[SessionEvent], *, live_run_id: Optional[str] = None) -> dict[str, Any]:
+    """Fold immutable recorded evidence, never current prices or replayed history."""
+    event_list = list({event.event_id: event for event in events}.values())
+    fold = SessionUsageFold(live_run_id=live_run_id)
+    for event in event_list:
+        fold.add_event(event)
+    return fold.result(live_run_id=live_run_id)

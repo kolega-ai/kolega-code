@@ -2,8 +2,7 @@
 """Measure the session-usage publisher's refresh cost on long journals.
 
 ``SessionUsageSink`` publishes a usage snapshot after each accounting event, and
-``UsagePresentation`` derives it from the whole event log. The log is append-only,
-so a read only needs to parse the bytes appended since the previous read. Run this
+``UsagePresentation`` folds the event log incrementally as it grows. Run this
 before and after changes to the read path:
 
     uv run python scripts/bench_usage_refresh.py
@@ -22,22 +21,7 @@ import time
 from pathlib import Path
 
 from kolega_code.cli.session_journal import SessionJournal
-from kolega_code.cli.session_usage import derive_session_usage
-
-RELEVANT_EVENTS = frozenset(
-    {
-        "llm.run_started",
-        "llm.request_started",
-        "llm.request_settled",
-        "llm.usage_observed",
-        "llm.run_finished",
-        "llm.message",
-        "llm.request_failed",
-        "assistant.message",
-        "turn.started",
-        "context.epoch_started",
-    }
-)
+from kolega_code.session.usage import UsagePresentation
 
 
 def build_journal(root: Path, requests: int) -> SessionJournal:
@@ -131,10 +115,13 @@ def build_journal(root: Path, requests: int) -> SessionJournal:
     return journal
 
 
-def refresh(journal: SessionJournal) -> tuple[int, dict]:
-    """The derivation ``UsagePresentation._read_snapshot`` performs."""
-    events = [event for event in journal.read_events(repair_tail=False) if event.event_type in RELEVANT_EVENTS]
-    return max((event.seq for event in events), default=0), derive_session_usage(events)
+async def _unused_broadcast(*_args: object) -> None:
+    return None
+
+
+def refresh(presentation: UsagePresentation) -> tuple[int, dict]:
+    """Run one ``UsagePresentation`` snapshot refresh."""
+    return presentation._read_snapshot(None)  # noqa: SLF001
 
 
 def _ms(seconds: float) -> str:
@@ -144,8 +131,9 @@ def _ms(seconds: float) -> str:
 def measure(requests: int, rounds: int) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         journal = build_journal(Path(tmp) / "session", requests)
+        presentation = UsagePresentation(journal, _unused_broadcast, workspace_id="bench", thread_id="bench")
         size = journal.events_path.stat().st_size
-        refresh(journal)  # cold read: parses the whole log
+        refresh(presentation)  # cold read: parses the whole log
         cold = []
         for index in range(rounds):
             journal.append(
@@ -155,7 +143,7 @@ def measure(requests: int, rounds: int) -> None:
                 turn_id=f"extra-{index}",
             )
             started = time.perf_counter()
-            refresh(journal)
+            refresh(presentation)
             cold.append(time.perf_counter() - started)
         print(
             f"requests={requests:5d} journal={size / 1e6:7.2f}MB rounds={rounds:3d} "
