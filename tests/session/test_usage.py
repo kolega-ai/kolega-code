@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 import threading
@@ -110,6 +110,32 @@ async def test_empty_initial_snapshot_has_zero_source_and_does_not_create_journa
     assert event.content["usage"]["complete"] is True
     assert not journal.events_path.exists()
     assert journal._listeners == []
+
+
+async def test_snapshot_refresh_folds_only_new_relevant_events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = _journal(tmp_path)
+    broadcast = Broadcast()
+    publisher = _publisher(journal, broadcast, lambda: "run")
+    _marker(journal)
+    _fact(journal, usage=_tokens(10, 5))
+    added: list[str] = []
+    add_event = usage_module.SessionUsageFold.add_event
+
+    def observed(owner: Any, event: SessionEvent) -> None:
+        added.append(event.event_id)
+        add_event(owner, event)
+
+    monkeypatch.setattr(usage_module.SessionUsageFold, "add_event", observed)
+    first_seq, first = publisher._read_snapshot("run")
+    assert first["total_tokens"] == 15
+    assert added
+    added.clear()
+    newer = _fact(journal, "second", usage=_tokens(3, 2))
+    second_seq, second = publisher._read_snapshot("run")
+    assert added == [newer.event_id]
+    assert second_seq > first_seq
+    assert second["requests"] == 2 and second["total_tokens"] == 20
+    assert second == usage_module.derive_session_usage(journal.read_events(repair_tail=False), live_run_id="run")
 
 
 async def test_restored_all_epochs_snapshot_is_root_owned_and_ignores_ui_usage(tmp_path: Path) -> None:
@@ -352,18 +378,18 @@ async def test_bursts_coalesce_and_ui_stream_and_terminal_events_do_not_self_loo
     reads: list[tuple[int, bool]] = []
     folds: list[int] = []
     read_events = journal.read_events
-    derive = usage_module.derive_session_usage
+    render = usage_module.SessionUsageFold.result
 
     def read(*, repair_tail: bool = True) -> list[SessionEvent]:
         reads.append((threading.get_ident(), repair_tail))
         return read_events(repair_tail=repair_tail)
 
-    def fold(events: Iterable[SessionEvent], *, live_run_id: str | None = None) -> dict[str, Any]:
+    def fold(owner: Any, *, live_run_id: str | None = None) -> dict[str, Any]:
         folds.append(threading.get_ident())
-        return derive(events, live_run_id=live_run_id)
+        return render(owner, live_run_id=live_run_id)
 
     monkeypatch.setattr(journal, "read_events", read)
-    monkeypatch.setattr(usage_module, "derive_session_usage", fold)
+    monkeypatch.setattr(usage_module.SessionUsageFold, "result", fold)
     await publisher.start()
     try:
         assert len(reads) == 1
