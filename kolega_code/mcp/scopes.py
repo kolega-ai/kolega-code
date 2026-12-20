@@ -191,12 +191,6 @@ def reset_project_choices(settings: MCPScopeSettings, project_path: Path) -> tup
     return (len(overrides) if overrides else 0), trusted
 
 
-def project_server_override(settings: MCPScopeSettings, project_path: Path, server_id: str) -> Optional[bool]:
-    """The private enable/disable choice recorded for a project server, if any."""
-    project_choices = getattr(settings, "mcp_project_server_overrides", {})
-    return project_choices.get(settings_project_key(project_path), {}).get(server_id)
-
-
 def set_project_server_override(settings: MCPScopeSettings, project_path: Path, server_id: str, enabled: bool) -> None:
     """Record a private enable/disable choice for a shared project server."""
     overrides = settings.mcp_project_server_overrides.setdefault(settings_project_key(project_path), {})

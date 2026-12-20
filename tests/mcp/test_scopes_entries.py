@@ -54,7 +54,6 @@ from kolega_code.mcp.oauth import MCPOAuthCallbackTimeout
 from kolega_code.mcp.scopes import (
     find_definitions,
     has_literal_secrets,
-    project_server_override,
     project_write_target,
     remove_server,
     reset_project_choices,
@@ -1024,7 +1023,7 @@ def test_project_enable_disable_records_a_private_choice_and_reset_forgets_it(tm
     upsert_server(_http_server("ci"), scope="project", **context)
 
     assert set_server_enabled_for_scope("ci", False, scope="project", **context) == (True, True)
-    assert project_server_override(settings, project, "ci") is False
+    assert settings.mcp_project_server_overrides[str(project.resolve())]["ci"] is False
     assert json.loads(standard_mcp_config_path(project).read_text())["mcpServers"]["ci"] == {
         "type": "http",
         "url": "https://example.com/mcp",
