@@ -979,6 +979,23 @@ class SessionUsageFold:
         self._fact_turns: set[tuple[str, Optional[str]]] = set()
         self._call_runs: dict[str, set[str]] = {}
         self._turn_events: list[tuple[str, Optional[tuple[str, str]]]] = []
+        self._turn_seen_marker = False
+        self._turn_active_run: Optional[tuple[str, str]] = None
+        self._turn_pre_accounting = 0
+        self._turn_uninstrumented = 0
+        self._turn_legacy = 0
+        self._turn_finish_boundaries: set[tuple[str, str]] = set()
+        self._turn_coverage_dirty = False
+        self._open_v2_runs: set[tuple[str, str]] = set()
+        self._has_non_v2_run = False
+        self._last_run_boundary: dict[str, tuple[str, str]] = {}
+        self._orphan_boundaries: set[tuple[str, str]] = set()
+        self._run_failures: dict[str, int] = {}
+        self._persist_failures = 0
+        self._lost_requests = 0
+        self._count_mismatches = 0
+        self._identity_boundary_counts: dict[tuple[str, str], int] = {}
+        self._duplicate_boundaries = 0
         self._legacy_candidates: list[tuple[SessionEvent, Optional[tuple[str, str]]]] = []
         self._nonterminal: dict[str, set[tuple[str, str]]] = {}
         self._summary = _UsageSummary()
@@ -988,6 +1005,61 @@ class SessionUsageFold:
         if request.terminal:
             return request.state
         return "open" if key[0] == self._live_run_id else "abandoned"
+
+    def _apply_turn_event(self, event_type: str, boundary: Optional[tuple[str, str]]) -> None:
+        if event_type == LLM_RUN_STARTED_EVENT:
+            self._turn_active_run = boundary if boundary in self._runs else None
+            self._turn_seen_marker = True
+        elif self._turn_active_run in self._finished and boundary == self._turn_active_run:
+            self._turn_active_run = None
+
+    def _record_finish(self, boundary: tuple[str, str], expected: int, failures: int) -> None:
+        previous_failures = self._finish_failures.get(boundary)
+        if previous_failures is None or failures > previous_failures:
+            self._finish_failures[boundary] = failures
+        else:
+            failures = previous_failures
+        run_id = boundary[0]
+        previous_run_failures = self._run_failures.get(run_id, 0)
+        if failures > previous_run_failures:
+            self._persist_failures += failures - previous_run_failures
+            self._run_failures[run_id] = failures
+        previous_expected = self._finish_expected.get(boundary)
+        if previous_expected is not None and expected <= previous_expected:
+            return
+        actual = len(self._boundary_facts.get(boundary, ()))
+        if previous_expected is not None:
+            self._lost_requests -= max(0, previous_expected - actual)
+            self._count_mismatches -= int(actual > previous_expected)
+        self._finish_expected[boundary] = expected
+        self._lost_requests += max(0, expected - actual)
+        self._count_mismatches += int(actual > expected)
+
+    def _recompute_turn_coverage(self) -> None:
+        active_run: Optional[tuple[str, str]] = None
+        pre_accounting_turns = 0
+        uninstrumented_turns = 0
+        legacy_turns = 0
+        seen_marker = False
+        for event_type, boundary in self._turn_events:
+            if event_type == LLM_RUN_STARTED_EVENT:
+                active_run = boundary if boundary in self._runs else None
+                seen_marker = True
+            elif event_type == LLM_RUN_FINISHED_EVENT and active_run in self._finished and boundary == active_run:
+                active_run = None
+            elif event_type == "turn.started":
+                if not seen_marker:
+                    pre_accounting_turns += 1
+                if active_run is None:
+                    uninstrumented_turns += 1
+                elif self._runs[active_run].get("accounting_version") != 2:
+                    legacy_turns += 1
+        self._turn_active_run = active_run
+        self._turn_pre_accounting = pre_accounting_turns
+        self._turn_uninstrumented = uninstrumented_turns
+        self._turn_legacy = legacy_turns
+        self._turn_seen_marker = seen_marker
+        self._turn_coverage_dirty = False
 
     def add_event(self, event: SessionEvent) -> None:
         if event.event_id in self._event_ids:
@@ -1019,20 +1091,41 @@ class SessionUsageFold:
             self._turn_events.append((event_type, boundary))
             if boundary is None:
                 self._malformed += 1
+                self._apply_turn_event(event_type, boundary)
                 return
+            prior_finish = False
             if event_type == LLM_RUN_FINISHED_EVENT:
+                prior_finish = boundary in self._turn_finish_boundaries
+                self._turn_finish_boundaries.add(boundary)
                 run_counts = payload.get("counts")
                 expected = run_counts.get("requests") if isinstance(run_counts, dict) else None
                 failures = payload.get("persist_failures", 0)
                 if type(expected) is not int or expected < 0 or type(failures) is not int or failures < 0:
                     self._malformed += 1
+                    self._apply_turn_event(event_type, boundary)
                     return
-                self._finish_failures[boundary] = max(self._finish_failures.get(boundary, 0), failures)
-                self._finish_expected[boundary] = max(self._finish_expected.get(boundary, 0), expected)
+                self._record_finish(boundary, expected, failures)
             target = self._runs if event_type == LLM_RUN_STARTED_EVENT else self._finished
             if boundary in target and target[boundary] != payload:
                 self._conflicts.add(boundary)
+            inserted = boundary not in target
             target.setdefault(boundary, payload)
+            if event_type == LLM_RUN_STARTED_EVENT:
+                if inserted:
+                    self._orphan_boundaries.discard(boundary)
+                    self._last_run_boundary[boundary[0]] = boundary
+                    if payload.get("accounting_version") != 2:
+                        self._has_non_v2_run = True
+                    elif boundary not in self._finished:
+                        self._open_v2_runs.add(boundary)
+            elif inserted:
+                if boundary in self._runs:
+                    self._open_v2_runs.discard(boundary)
+                else:
+                    self._orphan_boundaries.add(boundary)
+                if prior_finish:
+                    self._turn_coverage_dirty = True
+            self._apply_turn_event(event_type, boundary)
             return
         if event_type in (LLM_REQUEST_STARTED_EVENT, LLM_REQUEST_SETTLED_EVENT, LLM_USAGE_OBSERVED_EVENT):
             boundary = _boundary(payload)
@@ -1044,7 +1137,20 @@ class SessionUsageFold:
             if boundary_identities is None:
                 boundary_identities = set()
                 self._boundary_facts[boundary] = boundary_identities
-            boundary_identities.add(key)
+                if boundary not in self._runs:
+                    self._orphan_boundaries.add(boundary)
+            if key not in boundary_identities:
+                boundary_identities.add(key)
+                prior_identities = self._identity_boundary_counts.get(key, 0)
+                if prior_identities == 1:
+                    self._duplicate_boundaries += 1
+                self._identity_boundary_counts[key] = prior_identities + 1
+                expected = self._finish_expected.get(boundary)
+                if expected is not None:
+                    previous_actual = len(boundary_identities) - 1
+                    actual = previous_actual + 1
+                    self._lost_requests += max(0, expected - actual) - max(0, expected - previous_actual)
+                    self._count_mismatches += int(actual > expected) - int(previous_actual > expected)
             self._fact_turns.add((event.epoch_id, event.turn_id))
             request = self._facts.get(key)
             old_payload: Optional[dict[str, Any]] = None
@@ -1092,6 +1198,12 @@ class SessionUsageFold:
             return
         if event_type == "turn.started":
             self._turn_events.append((event_type, None))
+            if not self._turn_seen_marker:
+                self._turn_pre_accounting += 1
+            if self._turn_active_run is None:
+                self._turn_uninstrumented += 1
+            elif self._runs[self._turn_active_run].get("accounting_version") != 2:
+                self._turn_legacy += 1
         if event_type in (LLM_MESSAGE_EVENT, LLM_REQUEST_FAILED_EVENT, "assistant.message"):
             if payload.get("origin_type") == "synthetic":
                 return
@@ -1192,54 +1304,21 @@ class SessionUsageFold:
                 "ambiguous_legacy_ids": 0,
                 "uncovered_assistant_turns": 0,
             }
-        active_run: Optional[tuple[str, str]] = None
-        pre_accounting_turns = 0
-        uninstrumented_turns = 0
-        legacy_turns = 0
-        seen_marker = False
-        for event_type, boundary in self._turn_events:
-            if event_type == LLM_RUN_STARTED_EVENT:
-                active_run = boundary if boundary in self._runs else None
-                seen_marker = True
-            elif event_type == LLM_RUN_FINISHED_EVENT and active_run in self._finished and boundary == active_run:
-                active_run = None
-            elif event_type == "turn.started":
-                if not seen_marker:
-                    pre_accounting_turns += 1
-                if active_run is None:
-                    uninstrumented_turns += 1
-                elif self._runs[active_run].get("accounting_version") != 2:
-                    legacy_turns += 1
-        live_boundary = next((key for key in reversed(self._runs) if key[0] == live_run_id), None)
-        unclosed_runs = sum(
-            payload.get("accounting_version") == 2 and boundary not in self._finished and boundary != live_boundary
-            for boundary, payload in self._runs.items()
-        )
-        orphan_runs = len(set(self._boundary_facts).union(self._finished).difference(self._runs))
-        run_failures: dict[str, int] = {}
-        for (run_id, _), failures in self._finish_failures.items():
-            run_failures[run_id] = max(run_failures.get(run_id, 0), failures)
-        persist_failures = sum(run_failures.values())
-        lost_requests = 0
-        count_mismatches = 0
-        for boundary, expected in self._finish_expected.items():
-            actual = len(self._boundary_facts.get(boundary, ()))
-            lost_requests += max(0, expected - actual)
-            count_mismatches += int(actual > expected)
-        request_boundaries: dict[tuple[str, str], int] = {}
-        duplicate_boundaries = 0
-        for boundary_identities in self._boundary_facts.values():
-            for identity in boundary_identities:
-                prior = request_boundaries.get(identity, 0)
-                if prior == 1:
-                    duplicate_boundaries += 1
-                request_boundaries[identity] = prior + 1
+        if self._turn_coverage_dirty:
+            self._recompute_turn_coverage()
+        live_boundary = self._last_run_boundary.get(live_run_id) if live_run_id is not None else None
+        unclosed_runs = len(self._open_v2_runs) - int(live_boundary in self._open_v2_runs)
+        orphan_runs = len(self._orphan_boundaries)
+        persist_failures = self._persist_failures
+        lost_requests = self._lost_requests
+        count_mismatches = self._count_mismatches
+        duplicate_boundaries = self._duplicate_boundaries
         malformed = self._malformed + len(self._conflicts) + count_mismatches + duplicate_boundaries
         coverage = {
             "accounted_runs": len(self._runs),
-            "pre_accounting_turns": pre_accounting_turns,
-            "uninstrumented_turns": uninstrumented_turns,
-            "legacy_turns": legacy_turns,
+            "pre_accounting_turns": self._turn_pre_accounting,
+            "uninstrumented_turns": self._turn_uninstrumented,
+            "legacy_turns": self._turn_legacy,
             "legacy_requests": legacy_metrics["legacy_requests"],
             "legacy_identity_requests": legacy_metrics["legacy_identity_requests"],
             "legacy_events": legacy_metrics["legacy_events"],
@@ -1253,11 +1332,9 @@ class SessionUsageFold:
         coverage["full"] = (
             (bool(self._runs) or summary.counts["requests"] == 0)
             and not persist_failures
+            and not self._has_non_v2_run
             and not any(value for name, value in coverage.items() if name != "accounted_runs")
         )
-        for payload in self._runs.values():
-            if payload.get("accounting_version") != 2:
-                coverage["full"] = False
         counts = summary.counts
         sums = summary.sums
         known_out = dict(summary.known)

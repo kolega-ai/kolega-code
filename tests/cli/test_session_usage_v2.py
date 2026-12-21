@@ -388,3 +388,52 @@ def test_incremental_fold_matches_full_derive_after_each_event_and_live_run_chan
         prefix = events[: index + 1]
         for live_run_id in ("run", None):
             assert fold.result(live_run_id=live_run_id) == derive_session_usage(prefix, live_run_id=live_run_id)
+
+
+def test_incremental_fold_tracks_coverage_when_facts_follow_finish(tmp_path):
+    _, _, journal = _store(tmp_path)
+    _marker(journal)
+    _finish(journal, count=2)
+    events = journal.read_events()
+    fold = SessionUsageFold(live_run_id="run")
+    for event in events:
+        fold.add_event(event)
+    finished = fold.result(live_run_id="run")
+    assert finished["coverage"]["lost_requests"] == 2
+    assert finished["coverage"]["full"] is False
+    _fact(journal, request_id="one", usage=_usage())
+    _fact(journal, request_id="two", usage=_usage())
+    for event in journal.read_events()[len(events) :]:
+        fold.add_event(event)
+    result = fold.result(live_run_id="run")
+    assert result["coverage"]["lost_requests"] == 0
+    assert result["coverage"]["malformed_facts"] == 0
+    assert result["coverage"]["full"] is True
+
+
+def test_incremental_fold_counts_duplicate_identity_across_boundaries(tmp_path):
+    _, _, journal = _store(tmp_path)
+    _marker(journal)
+    _fact(journal, run_id="a", request_id="shared", sink_id="s1", usage=_usage())
+    _fact(journal, run_id="a", request_id="shared", sink_id="s2", usage=_usage())
+    fold = SessionUsageFold()
+    for event in journal.read_events():
+        fold.add_event(event)
+    result = fold.result()
+    assert result["requests"] == 1
+    assert result["coverage"]["malformed_facts"] == 1
+
+
+def test_incremental_fold_recomputes_turn_coverage_after_late_finish_validation(tmp_path):
+    _, _, journal = _store(tmp_path)
+    _marker(journal)
+    _finish(journal, count=True)
+    journal.append("turn.started", actor="user", turn_id="t1", payload={})
+    _finish(journal, count=1)
+    fold = SessionUsageFold(live_run_id="run")
+    for event in journal.read_events():
+        fold.add_event(event)
+    result = fold.result(live_run_id="run")
+    assert result["coverage"]["malformed_facts"] == 1
+    assert result["coverage"]["uninstrumented_turns"] == 1
+    assert result["coverage"]["unclosed_runs"] == 0
