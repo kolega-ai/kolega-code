@@ -627,7 +627,9 @@ async def test_textual_app_queues_multiple_active_turn_messages_fifo(
         await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, composer.text))
         first_worker = app.agent_worker
         assert first_worker is not None
-        await asyncio.wait_for(first_started.wait(), timeout=2)
+        # Turn startup crosses the worker/message-pump boundary; a loaded
+        # coverage runner can overrun a tight hang guard without a regression.
+        await asyncio.wait_for(first_started.wait(), timeout=10)
 
         composer.load_text("second")
         await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, composer.text))
@@ -705,7 +707,7 @@ async def test_textual_app_queue_clear_command_discards_active_turn_followups(
         await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, composer.text))
         first_worker = app.agent_worker
         assert first_worker is not None
-        await asyncio.wait_for(first_started.wait(), timeout=2)
+        await asyncio.wait_for(first_started.wait(), timeout=10)
 
         for text in ("second", "third"):
             composer.load_text(text)
@@ -770,7 +772,7 @@ async def test_textual_app_cancel_restores_queued_followups_to_composer(
         composer.load_text("first")
         await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, composer.text))
         assert app.agent_worker is not None
-        await asyncio.wait_for(first_started.wait(), timeout=2)
+        await asyncio.wait_for(first_started.wait(), timeout=10)
 
         for text in ("second", "third"):
             composer.load_text(text)
@@ -835,7 +837,7 @@ async def test_textual_app_queued_message_delivered_mid_turn(tmp_path: Path, mon
         await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, composer.text))
         worker = app.agent_worker
         assert worker is not None
-        await asyncio.wait_for(turn_started.wait(), timeout=2)
+        await asyncio.wait_for(turn_started.wait(), timeout=10)
 
         composer.load_text("second")
         await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, composer.text))
@@ -844,7 +846,7 @@ async def test_textual_app_queued_message_delivered_mid_turn(tmp_path: Path, mon
         assert app.query_one("#queued_messages").display is True
 
         reach_boundary.set()
-        await asyncio.wait_for(delivered_ready.wait(), timeout=2)
+        await asyncio.wait_for(delivered_ready.wait(), timeout=10)
         await pilot.pause()
 
         # Mid-turn: the message was handed to the running turn, not a new one.
@@ -910,12 +912,12 @@ async def test_textual_app_cancel_restores_only_undelivered(tmp_path: Path, monk
         composer.load_text("first")
         await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, composer.text))
         assert app.agent_worker is not None
-        await asyncio.wait_for(turn_started.wait(), timeout=2)
+        await asyncio.wait_for(turn_started.wait(), timeout=10)
 
         composer.load_text("second")
         await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, composer.text))
         reach_boundary.set()
-        await asyncio.wait_for(delivered_ready.wait(), timeout=2)
+        await asyncio.wait_for(delivered_ready.wait(), timeout=10)
         await pilot.pause()
         assert app.agent is not None
         assert getattr(app.agent, "delivered") == ["second"]
