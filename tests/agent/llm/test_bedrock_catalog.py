@@ -591,31 +591,12 @@ def test_thinking_rule_matrix(key: str, family: str, reasoning: str | None, expe
     assert (spec.options, spec.default, spec.mode) == (expected, "medium", MODE)
 
 
-def test_profile_aliases_map_every_documented_profile_id_to_the_key() -> None:
-    entries = catalog.catalog_entries(catalog.source_payload(FIXTURES))
-    aliases = catalog.profile_aliases(entries)
-    documented = 0
-    for identifier, spec in entries:
-        profiles = spec["bedrock_profiles"]
-        documented += len(profiles["geo"]) + bool(profiles["global"])
-        for profile_id in (*profiles["geo"], profiles["global"]):
-            if profile_id:
-                assert aliases[profile_id] == identifier
-    assert len(aliases) == documented
-    assert aliases["us.anthropic.claude-sonnet-5"] == "anthropic.claude-sonnet-5"
-    assert aliases["global.anthropic.claude-opus-4-5-20251101-v1:0"] == "anthropic.claude-opus-4-5-20251101-v1:0"
-    assert aliases["us-gov.openai.gpt-oss-120b-1:0"] == "openai.gpt-oss-120b-1:0"
-    assert "anthropic.claude-sonnet-5" not in aliases
-
-
 def test_a_card_without_a_foundation_model_id_keys_on_a_profile_id() -> None:
     haiku = _fixture(SONNET_5).replace("| bedrock-runtime | anthropic.claude-sonnet-5 |", "| bedrock-runtime | N/A |")
     spec = _entries({SONNET_5: haiku})["global.anthropic.claude-sonnet-5"]
     assert spec["bedrock_family"] == "anthropic"
     assert spec["bedrock_profiles"]["global"] == "global.anthropic.claude-sonnet-5"
-    assert catalog.profile_aliases([("global.anthropic.claude-sonnet-5", spec)])["us.anthropic.claude-sonnet-5"] == (
-        "global.anthropic.claude-sonnet-5"
-    )
+    assert "us.anthropic.claude-sonnet-5" in spec["bedrock_profiles"]["geo"]
 
     geo_only = _fixture(GPT_OSS_120B).replace(
         "| bedrock-runtime | openai.gpt-oss-120b-1:0 |", "| bedrock-runtime | Not supported |"

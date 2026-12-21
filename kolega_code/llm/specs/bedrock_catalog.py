@@ -237,20 +237,6 @@ def featured_ids(
     return featured
 
 
-def profile_aliases(entries: Sequence[tuple[str, Mapping[str, Any]]]) -> dict[str, str]:
-    """Map every documented inference-profile id to its catalog key."""
-    aliases: dict[str, str] = {}
-    for identifier, spec in entries:
-        profiles = spec.get("bedrock_profiles")
-        if not isinstance(profiles, Mapping):
-            continue
-        profile_ids = [profiles.get("global"), *(profiles.get("geo") or ())]
-        for profile_id in profile_ids:
-            if isinstance(profile_id, str) and profile_id and profile_id not in aliases:
-                aliases[profile_id] = identifier
-    return aliases
-
-
 def spec_to_jsonable(spec: Mapping[str, Any]) -> dict[str, Any]:
     payload = sanitize_spec_pricing(spec)
     thinking = payload.get("thinking_effort")
