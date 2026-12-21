@@ -1,7 +1,6 @@
 # ruff: noqa: F401,F811,E402
 import asyncio
 import threading
-import time
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -18,29 +17,31 @@ from ._app_test_utils import (
 )
 
 
-async def _wait_for_agent_view(screen, pilot, *, timeout: float = 6.0) -> None:
-    """Poll until the memory screen enters agent view or time out.
+async def _open_memory_screen(app, pilot):
+    from kolega_code.cli.tui.memory_screen import MemoryScreen
 
-    ``_enter_agent_view`` flips the flag and writes the preview in one
-    synchronous step, but the view is rendered by an exclusive worker that
-    queues behind any in-flight entry load, so a fixed pause budget races the
-    worker on a loaded CI runner. Poll the completion signal to a deadline
-    before asserting preview content.
-    """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        await pilot.pause(0.02)
-        if screen._agent_view:
-            return
-    raise AssertionError(f"memory screen did not enter agent view within {timeout}s")
+    app.action_open_memory()
+    await wait_for_layout(
+        pilot,
+        lambda: (
+            isinstance(app.screen, MemoryScreen)
+            and app.screen.is_attached
+            and app.screen._status is not None
+            and not app.screen._busy
+        ),
+    )
+    return app.screen
+
+
+async def _wait_for_agent_view(screen, pilot) -> None:
+    await wait_for_layout(pilot, lambda: screen._agent_view)
 
 
 async def _wait_for_entry(screen, pilot, reference: str) -> None:
-    for _ in range(40):
-        await pilot.pause(0.025)
-        if screen._loaded_entry is not None and screen._loaded_entry.reference == reference:
-            return
-    raise AssertionError(f"Timed out waiting for memory entry {reference}")
+    await wait_for_layout(
+        pilot,
+        lambda: screen._loaded_entry is not None and screen._loaded_entry.reference == reference,
+    )
 
 
 @pytest.mark.asyncio
@@ -234,9 +235,7 @@ async def test_memory_screen_saves_complete_content_with_last_write_wins(
     assert created.ok
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
         await _wait_for_entry(screen, pilot, "MEMORY.md")
 
@@ -257,17 +256,18 @@ async def test_memory_screen_saves_complete_content_with_last_write_wins(
         assert concurrent.ok
 
         screen.action_save()
-        for _ in range(40):
-            await pilot.pause(0.025)
+
+        def saved_and_reloaded() -> bool:
             saved = app.memory_manager.read_entry("MEMORY.md")
             loaded = screen._loaded_entry
-            if (
+            return (
                 saved.content == "# My unsaved edit\n"
                 and not screen._editing
                 and loaded is not None
                 and loaded.content == "# My unsaved edit\n"
-            ):
-                break
+            )
+
+        await wait_for_layout(pilot, saved_and_reloaded)
 
         assert screen._editing is False
         assert screen._loaded_entry is not None
@@ -292,9 +292,7 @@ async def test_memory_screen_create_and_path_delete_refresh_prompt(
     monkeypatch.setattr(app, "_refresh_agent_memory", refresh_prompt)
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
 
         screen.action_create()
@@ -329,12 +327,7 @@ async def test_memory_screen_create_and_path_delete_refresh_prompt(
         assert callable(callback)
         callback(True)
 
-        for _ in range(40):
-            await pilot.pause(0.025)
-            if refresh_prompt.await_count == 2:
-                break
-        else:
-            raise AssertionError("Timed out waiting for the memory prompt to refresh after deletion")
+        await wait_for_layout(pilot, lambda: refresh_prompt.await_count == 2)
 
         assert deleted_references == [("topics/testing.md", True)]
         assert not app.memory_manager.read_entry("topics/testing.md").present
@@ -361,9 +354,7 @@ async def test_memory_screen_refresh_worker_after_teardown_does_not_raise(
 
     app = _build_mention_test_app(tmp_path, monkeypatch)
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
 
         await app.pop_screen()
@@ -409,9 +400,7 @@ async def test_memory_screen_refresh_worker_bails_when_the_app_prunes_the_screen
         return original_status()
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
 
         monkeypatch.setattr(app.memory_manager, "status", blocking_status)
@@ -469,9 +458,7 @@ async def test_memory_filter_renders_while_backend_status_holds_the_lock(
         return original_backend(source)
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
         await _wait_for_entry(screen, pilot, "MEMORY.md")
         roster = screen.query_one("#memory_entries", OptionList)
@@ -534,9 +521,7 @@ async def test_memory_screen_edit_mode_blocks_roster_and_filter(
     assert app.memory_manager.write_entry("topics/build.md", "# Build\n").ok
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
         await _wait_for_entry(screen, pilot, "MEMORY.md")
 
@@ -576,9 +561,7 @@ async def test_memory_screen_blocks_mutation_and_preserves_editor_on_limits_and_
     assert app.memory_manager.write_entry("MEMORY.md", "# Index\n").ok
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
         await _wait_for_entry(screen, pilot, "MEMORY.md")
 
@@ -595,10 +578,7 @@ async def test_memory_screen_blocks_mutation_and_preserves_editor_on_limits_and_
         oversized = "x" * (128 * 1024 + 1)
         editor.text = oversized
         screen.action_save()
-        for _ in range(40):
-            await pilot.pause(0.025)
-            if not screen._busy:
-                break
+        await wait_for_layout(pilot, lambda: not screen._busy)
 
         assert screen._editing is True
         assert editor.text == oversized
@@ -611,10 +591,7 @@ async def test_memory_screen_blocks_mutation_and_preserves_editor_on_limits_and_
         monkeypatch.setattr(app.memory_manager, "write_entry", fail_write)
         editor.text = "# Still unsaved\n"
         screen.action_save()
-        for _ in range(40):
-            await pilot.pause(0.025)
-            if not screen._busy:
-                break
+        await wait_for_layout(pilot, lambda: not screen._busy)
 
         assert screen._editing is True
         assert editor.text == "# Still unsaved\n"
@@ -641,9 +618,7 @@ async def test_memory_screen_filter_is_client_side_and_preserves_selection(
         assert app.memory_manager.write_entry(reference, content).ok
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
         await _wait_for_entry(screen, pilot, "MEMORY.md")
 
@@ -663,7 +638,7 @@ async def test_memory_screen_filter_is_client_side_and_preserves_selection(
         monkeypatch.setattr(app.memory_manager, "list_entries", counting_list_entries)
 
         screen.query_one("#memory_filter", Input).value = "build"
-        await pilot.pause(0.1)
+        await wait_for_layout(pilot, lambda: [entry.reference for entry in screen._entries] == ["topics/build.md"])
         assert [entry.reference for entry in screen._entries] == ["topics/build.md"]
         assert screen._loaded_entry is loaded
         assert list_calls == 0
@@ -692,9 +667,7 @@ async def test_memory_screen_agent_view_matches_prompt_context(
     ).ok
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
         await _wait_for_entry(screen, pilot, "MEMORY.md")
 
@@ -736,9 +709,7 @@ async def test_memory_screen_destructive_confirmations_use_danger(
     assert app.memory_manager.write_entry("MEMORY.md", "# Index\n").ok
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
         await _wait_for_entry(screen, pilot, "MEMORY.md")
 
@@ -771,11 +742,9 @@ async def test_settings_memory_page_stages_and_applies(
 
     async with app.run_test(size=(100, 40)) as pilot:
         screen = await open_settings_screen(app, pilot, "memory")
-        for _ in range(40):
-            await pilot.pause(0.025)
-            status_text = str(screen.query_one("#memory_settings_status", Static).render())
-            if "markdown" in status_text:
-                break
+        await wait_for_layout(
+            pilot, lambda: "markdown" in str(screen.query_one("#memory_settings_status", Static).render())
+        )
         await pilot.pause()
         assert screen.dirty is False
 
@@ -786,10 +755,7 @@ async def test_settings_memory_page_stages_and_applies(
 
         assert await screen.apply_memory_draft() is True
         assert app.memory_manager.enabled is False
-        for _ in range(40):
-            await pilot.pause(0.025)
-            if not screen.dirty:
-                break
+        await wait_for_layout(pilot, lambda: not screen.dirty)
         assert screen.dirty is False
 
 
@@ -806,10 +772,9 @@ async def test_settings_memory_apply_failure_preserves_draft(
 
     async with app.run_test(size=(100, 40)) as pilot:
         screen = await open_settings_screen(app, pilot, "memory")
-        for _ in range(40):
-            await pilot.pause(0.025)
-            if "markdown" in str(screen.query_one("#memory_settings_status", Static).render()):
-                break
+        await wait_for_layout(
+            pilot, lambda: "markdown" in str(screen.query_one("#memory_settings_status", Static).render())
+        )
         await pilot.pause()
 
         screen.query_one("#memory_enabled_select", Select).value = "false"
@@ -850,10 +815,9 @@ async def test_settings_memory_apply_reports_failed_rollback(
 
     async with app.run_test(size=(100, 40)) as pilot:
         screen = await open_settings_screen(app, pilot, "memory")
-        for _ in range(40):
-            await pilot.pause(0.025)
-            if "markdown" in str(screen.query_one("#memory_settings_status", Static).render()):
-                break
+        await wait_for_layout(
+            pilot, lambda: "markdown" in str(screen.query_one("#memory_settings_status", Static).render())
+        )
         await pilot.pause()
 
         screen.query_one("#memory_enabled_select", Select).value = "false"
@@ -903,10 +867,9 @@ async def test_settings_save_does_not_report_success_when_memory_apply_fails(
 
     async with app.run_test(size=(100, 40)) as pilot:
         screen = await open_settings_screen(app, pilot, "memory")
-        for _ in range(40):
-            await pilot.pause(0.025)
-            if "markdown" in str(screen.query_one("#memory_settings_status", Static).render()):
-                break
+        await wait_for_layout(
+            pilot, lambda: "markdown" in str(screen.query_one("#memory_settings_status", Static).render())
+        )
         await pilot.pause()
 
         screen.query_one("#memory_enabled_select", Select).value = "false"
@@ -950,9 +913,7 @@ async def test_memory_screen_requires_explicit_inspection_when_disabled(
     app.memory_manager.set_enabled(False)
 
     async with app.run_test() as pilot:
-        app.action_open_memory()
-        await pilot.pause(0.1)
-        screen = app.screen
+        screen = await _open_memory_screen(app, pilot)
         assert isinstance(screen, MemoryScreen)
         assert screen._entries == []
         assert screen._loaded_entry is None
