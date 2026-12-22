@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import time
 from dataclasses import replace
@@ -16,7 +18,7 @@ from rich.table import Table
 from rich.text import Text
 
 from kolega_code.agent import AgentEvent
-from kolega_code.events import KnownEventType
+from kolega_code.events import ArtifactRef, KnownEventType
 from kolega_code.llm.models import (
     ImageBlock,
     Message,
@@ -655,6 +657,62 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
             entry.ui_images = images
         if entry.tool_call_id:
             self._tool_entries[entry.tool_call_id] = entry
+        self._invalidate_conversation(entry)
+
+    def _schedule_tool_image_artifacts(self, event: AgentEvent) -> None:
+        refs = [ref for ref in event.artifacts if ref.purpose == "image" and str(ref.media_type).startswith("image/")]
+        if not refs:
+            return
+        content = event.content
+        tool_name = str(content.get("tool_description") or content.get("tool_name") or "tool")
+        tool_call_id = str(content.get("tool_call_id") or "")
+        self.run_worker(
+            self._resolve_tool_image_artifacts(tool_call_id, tool_name, refs),
+            name="tool-image-artifacts",
+            group="terminal-images",
+        )
+
+    async def _resolve_tool_image_artifacts(self, tool_call_id: str, tool_name: str, refs: list[ArtifactRef]) -> None:
+        store = getattr(self.recording_connection_manager, "artifact_store", None)
+        blocks: list[ImageBlock] = []
+        for ref in refs:
+            try:
+                if store is not None:
+                    raw = await store.open(ref)
+                elif ref.path:
+                    raw = await asyncio.to_thread(Path(ref.path).read_bytes)
+                else:
+                    continue
+            except Exception:
+                continue
+            blocks.append(
+                ImageBlock(
+                    image_type="base64",
+                    media_type=ref.media_type,
+                    data=base64.b64encode(raw).decode("ascii"),
+                )
+            )
+        if not blocks:
+            return
+        entry = self._find_tool_entry(tool_call_id, tool_name)
+        if entry is None:
+            return
+        self._attach_images_to_entry(entry, tuple(blocks))
+
+    def _attach_images_to_entry(self, entry: ConversationEntry, images: tuple[ImageBlock, ...]) -> None:
+        if not images:
+            return
+        entry.ui_images = images
+        if entry.full_content:
+            entry.full_content = _strip_image_fallbacks(entry.full_content, images)
+        if entry.kind in {"tool_result", "tool_error"} and entry.full_content:
+            entry.content = (
+                self._tool_result_preview(entry.full_content)
+                if entry.kind == "tool_result"
+                else self._truncate_tool_text(entry.full_content)
+            )
+        else:
+            entry.content = _strip_image_fallbacks(entry.content, images)
         self._invalidate_conversation(entry)
 
     def _apply_tool_streaming_update(self, content: dict) -> None:

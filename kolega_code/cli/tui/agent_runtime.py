@@ -1800,6 +1800,8 @@ class AgentRuntimeMixin(tui_app_base.KolegaAppBase):
         message_type = event.content.get("message_type", "message")
         if message_type in {"tool_call", "tool_result", "tool_error"}:
             self._add_tool_message(message_type, event.content)
+            if message_type in {"tool_result", "tool_error"} and not event.content.get("images"):
+                self._schedule_tool_image_artifacts(event)
         elif message_type == "workflow_start":
             self._handle_workflow_start(event.content)
         elif message_type == "workflow_phase":

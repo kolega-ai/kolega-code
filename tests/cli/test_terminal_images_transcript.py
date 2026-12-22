@@ -16,6 +16,7 @@ from kolega_code.cli.tui.terminal_images import (
     TerminalImageService,
     image_blocks_from_attachments,
 )
+from kolega_code.events import AgentEvent, ArtifactPurpose, KnownEventType
 from kolega_code.llm.models import ImageBlock, Message, TextBlock, ToolResult
 
 from ._app_test_utils import _build_sub_agent_test_app, renderable_text, wait_for_layout
@@ -96,6 +97,50 @@ async def test_live_tool_images_are_attached_and_ascii_is_stripped(tmp_path, mon
         assert entry.ui_images and entry.ui_images[0].media_type == "image/png"
         assert entry.content == "Saved to shot.png"
         assert image.to_markdown() not in entry.full_content
+
+
+@pytest.mark.asyncio
+async def test_recorded_tool_image_artifact_becomes_live_ui_image(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("textual")
+    app = _build_sub_agent_test_app(tmp_path, monkeypatch)
+    image = _png_block()
+    fallback = image.to_markdown()
+    artifact_store = app.recording_connection_manager.artifact_store
+    assert artifact_store is not None
+    ref = await artifact_store.put(
+        base64.b64decode(image.data),
+        media_type=image.media_type,
+        purpose=ArtifactPurpose.IMAGE,
+        encoding="base64",
+    )
+    event = AgentEvent(
+        sender="coder",
+        event_type=KnownEventType.CHAT_MESSAGE,
+        content={
+            "message_type": "tool_result",
+            "tool_description": "eval",
+            "tool_call_id": "tool-artifact-1",
+            "text": "smoke header\n\n" + fallback,
+        },
+        artifacts=[ref],
+    )
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._render_chat_message(event)
+        entry = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            await pilot.pause(0.01)
+            entry = next(
+                (item for item in app.conversation_entries if item.tool_call_id == "tool-artifact-1"),
+                None,
+            )
+            if entry is not None and entry.ui_images:
+                break
+        assert entry is not None
+        assert [block.data for block in entry.ui_images] == [image.data]
+        assert entry.content == "smoke header"
+        assert fallback not in entry.full_content
 
 
 @pytest.mark.asyncio
