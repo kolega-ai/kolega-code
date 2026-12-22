@@ -75,6 +75,32 @@ def test_scan_entry_budget_returns_observed_partial_results(tmp_path: Path) -> N
     assert outcome.stop_reason == "entry_limit"
 
 
+@pytest.mark.parametrize("pattern", ["*", "**", "**/*", "**/**"])
+def test_match_all_patterns_skip_pathspec_compilation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str
+) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("", encoding="utf-8")
+    (tmp_path / "root.txt").write_text("", encoding="utf-8")
+
+    def fail_compile(_pattern: str):
+        raise AssertionError("match-all patterns must not compile a pathspec matcher")
+
+    monkeypatch.setattr(workspace_scan, "compile_workspace_glob", fail_compile)
+    outcome = scan_workspace_sync(tmp_path, pattern=pattern, include_directories=True)
+
+    assert _paths(outcome) == ["pkg", "root.txt", "pkg/mod.py"]
+
+
+def test_scan_filters_binary_extensions(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    (tmp_path / "image.PNG").write_text("", encoding="utf-8")
+
+    outcome = scan_workspace_sync(tmp_path, binary_extensions=frozenset({".png"}))
+
+    assert _paths(outcome) == ["app.py"]
+
+
 @pytest.mark.asyncio
 async def test_async_scan_does_not_block_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     started = threading.Event()
