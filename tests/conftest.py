@@ -16,9 +16,10 @@ from kolega_code.cli.config import API_KEY_ENV
 # A TUI test mounts and drops a whole Textual app, so the default thresholds trip
 # a generation-2 pass about once per test, and each pass scans the live heap
 # (~300 ms on the settings tests). Collecting once per interval instead of once
-# per test drops that to a handful of passes; the peak heap tracks the interval.
+# per test drops that to a handful of passes; the peak heap tracks the interval,
+# and 200 cuts ~75% of the scans with peak memory still within run-to-run noise.
 GC_THRESHOLDS = (20_000, 50, 2_000)
-GC_COLLECT_TEST_INTERVAL = 50
+GC_COLLECT_TEST_INTERVAL = 200
 _tests_since_collection = 0
 
 
