@@ -6,6 +6,32 @@ This project uses GitHub Releases for detailed generated release notes. This fil
 
 ## Unreleased
 
+## 0.65.0 - 2026-12-22
+
+### Added
+
+- **Inline image previews in Ghostty and Kitty.** Image attachments and
+  image-producing tool results (such as `read_image` and browser screenshots)
+  render as real thumbnails in Ghostty and Kitty 0.28+ using Kitty Unicode
+  placeholder cells, with capability detection, a click-to-expand preview, and
+  the compact ASCII thumbnail fallback on other terminals. Previews stay off
+  inside tmux and screen unless forced; set `KOLEGA_CODE_TERMINAL_IMAGES=0` or
+  `KOLEGA_CODE_TERMINAL_IMAGES=1` to disable or force them.
+
+### Changed
+
+- **Faster long-session usage accounting.** Usage refreshes fold session events
+  incrementally and aggregate coverage in one pass instead of rescanning the
+  journal, so long sessions refresh with less work.
+- **Faster workspace scans and LSP handling.** Workspace scans skip per-entry
+  path and matcher work for match-all globs, and the LSP client drains framed
+  messages in linear time instead of rescanning its buffer.
+
+### Security
+
+- Updated `docutils` to 0.23.1 and the optional `[tinker]` extra's
+  `transformers` dependency to 5.25.0 to address their advisories.
+
 ## 0.64.2 - 2026-12-18
 
 ### Changed
