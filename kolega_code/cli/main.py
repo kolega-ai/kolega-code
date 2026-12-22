@@ -1184,6 +1184,7 @@ class _TuiLaunch:
     extension_selection: Optional[ExtensionSelection]
     crash_context: dict[str, Any]
     armed_watchdogs: list[threading.Event]
+    terminal_graphics: Any = None
 
 
 def _build_tui_app(
@@ -1267,6 +1268,7 @@ def _build_tui_app(
         startup_config_error=startup_config_error,
         extension_selection=launch.extension_selection,
         resuming_session=resuming_session,
+        terminal_graphics=launch.terminal_graphics,
     )
     exit_watchdog: threading.Event | None = None
 
@@ -1549,6 +1551,13 @@ def _run_tui(args: argparse.Namespace) -> int:
         return 2
 
     launch_executable = _capture_launch_executable()
+    from .tui.terminal_graphics import TerminalGraphicsSupport, detect_terminal_graphics
+
+    try:
+        terminal_graphics = detect_terminal_graphics()
+    except Exception:
+        terminal_graphics = TerminalGraphicsSupport(False, "terminal graphics probe failed")
+
     launch = _TuiLaunch(
         args=args,
         store=_store_from_args(args),
@@ -1562,6 +1571,7 @@ def _run_tui(args: argparse.Namespace) -> int:
             "session_id": None,
         },
         armed_watchdogs=[],
+        terminal_graphics=terminal_graphics,
     )
     exit_action: Optional[TuiExitAction] = None
     try:

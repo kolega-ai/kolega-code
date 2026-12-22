@@ -153,6 +153,8 @@ from .tui import sub_agent_screen as tui_sub_agents
 from .tui import terminal_display as tui_terminal_display
 from .tui import transcript as tui_transcript
 from .tui import widgets as tui_widgets
+from .tui.terminal_graphics import TerminalGraphicsSupport
+from .tui.terminal_images import TerminalImageService, image_blocks_from_attachments
 
 CLI_AGENT_MODE = AgentMode.CLI.value
 LOG_MAX_LINES = 2_000
@@ -215,8 +217,21 @@ class KolegaCodeApp(
         extension_selection: Optional[ExtensionSelection] = None,
         resuming_session: bool = False,
         inbox_registry: Optional[InboxRegistry] = None,
+        terminal_graphics: Optional[TerminalGraphicsSupport] = None,
     ) -> None:
         super().__init__()
+        support = terminal_graphics or TerminalGraphicsSupport(False, "terminal images not enabled for this host")
+        if support.enabled and not theme.supports_truecolor(self.console):
+            support = TerminalGraphicsSupport(
+                False, "truecolor output is unavailable", support.cell_width, support.cell_height
+            )
+        self._terminal_graphics_support = support
+        self._terminal_images = TerminalImageService(
+            support=support,
+            write=self._write_terminal_graphics,
+            refresh=self._refresh_entry_images,
+            schedule=self._schedule_terminal_image_cleanup,
+        )
         self._terminal_control_filter = tui_terminal_display.TerminalControlFilter()
         self.project_path = project_path.resolve()
         self.config = config
@@ -599,6 +614,7 @@ class KolegaCodeApp(
             "platform": platform.platform(),
             "term": os.environ.get("TERM", ""),
             "term_program": os.environ.get("TERM_PROGRAM", ""),  # captures ghostty/iTerm/etc.
+            "terminal_images": self._terminal_images.status,
             "interaction_mode": self.interaction_mode,
             "permission_mode": self.permission_mode.value,
             "gigacode_enabled": self._gigacode_enabled,
@@ -751,6 +767,8 @@ class KolegaCodeApp(
             pass
 
     async def on_mount(self) -> None:
+        self.app_suspend_signal.subscribe(self, self._on_terminal_images_suspend, immediate=True)
+        self.app_resume_signal.subscribe(self, self._on_terminal_images_resume, immediate=True)
         # Arrival/release callbacks handle the usual case. This level-triggered
         # fallback also rearms after any modal/startup blocker is dismissed.
         self.set_interval(0.25, self._maybe_start_background_completion, name="session-input-drain")
@@ -1150,6 +1168,40 @@ class KolegaCodeApp(
         terminal.write_terminal(self._format_terminal_command(command))
         self._terminal_has_content = True
         self._mark_tab_activity("terminal_pane")
+
+    def _write_terminal_graphics(self, data: str) -> None:
+        driver = self._driver
+        if (
+            driver is None
+            or getattr(driver, "is_headless", False)
+            or getattr(driver, "is_web", False)
+            or getattr(driver, "is_inline", False)
+        ):
+            raise RuntimeError("terminal graphics require an alternate-screen terminal driver")
+        driver.write(data)
+
+    def _refresh_entry_images(self, entry_id: str) -> None:
+        try:
+            widget = self._entry_widgets.get(entry_id)
+        except Exception:
+            return
+        if widget is None:
+            return
+        refresh = getattr(widget, "refresh_images", None)
+        if callable(refresh):
+            refresh()
+
+    def _schedule_terminal_image_cleanup(self, callback: Callable[[], None]) -> None:
+        try:
+            self.call_after_refresh(callback)
+        except Exception:
+            callback()
+
+    def _on_terminal_images_suspend(self, _app: App) -> None:
+        self._terminal_images.suspend()
+
+    def _on_terminal_images_resume(self, _app: App) -> None:
+        self._terminal_images.resume()
 
     def _clear_runtime_output(self) -> None:
         """Clear runtime-only terminal/log sidebar output for thread resets."""
@@ -1637,7 +1689,13 @@ class KolegaCodeApp(
         ):
             self._queue_user_message(text, attachments)
             return
-        self._add_conversation_entry(tui_state.ConversationEntry(kind="user", content=text))
+        self._add_conversation_entry(
+            tui_state.ConversationEntry(
+                kind="user",
+                content=text,
+                ui_images=image_blocks_from_attachments(attachments),
+            )
+        )
         self.agent_worker = self.run_worker(
             self._process_message(text, attachments), name="kolega-turn", group="turns", exclusive=True
         )
@@ -1720,6 +1778,10 @@ class KolegaCodeApp(
         # a prompt. Defer so this runs after Textual's resume/auto-focus churn, while
         # still respecting active prompt lists and disabled composer states.
         self._schedule_primary_focus_restore()
+        try:
+            self._terminal_images.refresh_uploads()
+        except Exception:
+            pass
 
     async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list.id == "question_actions":
@@ -2951,6 +3013,7 @@ class KolegaCodeApp(
             self.action_open_sub_agent(activity.agent_id)
 
     async def on_unmount(self) -> None:
+        await self._terminal_images.aclose()
         await self._cancel_mcp_reconnect()
         await self._cancel_bug_export()
         await self._cancel_plan_approval()
@@ -3120,6 +3183,7 @@ class KolegaCodeApp(
                 # succeeded, never after a partially drained old runtime.
                 self._quit_cleanly = saved and not self._agent_cleanup_failed
             finally:
+                self._terminal_images.close()
                 self.exit()
 
     def _set_sidebar_visible(self, visible: bool) -> None:

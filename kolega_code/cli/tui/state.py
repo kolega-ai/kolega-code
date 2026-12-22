@@ -11,6 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+from kolega_code.llm.models import ImageBlock
 from kolega_code.permissions import PermissionMode, PermissionRequest, PermissionRuleOption
 
 from ..provider_registry import UI_DEFAULT_MODEL, UI_DEFAULT_PROVIDER
@@ -84,6 +85,7 @@ class ConversationEntry:
     tone: Optional[str] = None  # "warning" | "error" styling hint for progress entries
     full_content: str = ""  # untruncated tool output for expand-on-demand (capped)
     edit_preview: Optional[dict] = None  # UI-only structured diff/head preview for edit tools (not persisted)
+    ui_images: tuple[ImageBlock, ...] = field(default_factory=tuple, compare=False, repr=False)
     entry_id: str = field(default_factory=_next_entry_id)  # UI-only widget key, not persisted
     # Streaming buffers (UI-only, excluded from equality/repr). Deltas accumulate in
     # stream_parts and are joined into content once per render flush, not per chunk, to

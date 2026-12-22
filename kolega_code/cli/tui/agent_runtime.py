@@ -86,6 +86,7 @@ from . import mcp_ops
 from . import state as tui_state
 from . import transcript as tui_transcript
 from . import widgets as tui_widgets
+from .terminal_images import image_blocks_from_attachments
 
 
 #: Event types carried on the stream purely so it is a complete, replayable
@@ -1367,7 +1368,12 @@ class AgentRuntimeMixin(tui_app_base.KolegaAppBase):
         while the transcript keeps the raw text.
         """
         self._queued_message_seq += 1
-        entry = tui_state.ConversationEntry(kind="queued", content=text, tone=None)
+        entry = tui_state.ConversationEntry(
+            kind="queued",
+            content=text,
+            tone=None,
+            ui_images=image_blocks_from_attachments(attachments),
+        )
         entry.origin = origin
         queued = tui_state.QueuedMessage(
             queue_id=f"queued-{self._queued_message_seq}",

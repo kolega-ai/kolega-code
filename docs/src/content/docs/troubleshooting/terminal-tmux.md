@@ -40,6 +40,26 @@ of these fallbacks.
   your terminal is not sending Alt as a modifier. Prefer `/attach`, or enable
   “Option as Meta” / “Left Option key acts as +Esc” in the terminal settings.
 
+## Inline image previews
+
+The transcript shows image attachments and image-producing tool results (such
+as `read_image` and browser screenshots) as real thumbnails on terminals that
+support Kitty Unicode placeholders. Kolega Code detects **Ghostty** and
+**Kitty 0.28+** automatically after confirming the terminal answers the Kitty
+graphics query and supports 24-bit colour. Other terminals keep the compact
+ASCII thumbnail fallback.
+
+Automatic detection is disabled inside **tmux** and **screen**, because image
+cells need multiplexer passthrough support. To turn previews off explicitly, or
+force them on for a compatible terminal/wrapper that is not recognised, set:
+
+```sh
+KOLEGA_CODE_TERMINAL_IMAGES=0   # disable native image previews
+KOLEGA_CODE_TERMINAL_IMAGES=1   # force native previews in a verified-compatible terminal
+```
+
+Headless, web, and inline TUI drivers never emit terminal image sequences.
+
 ## Optional: restore Shift+Enter in tmux
 
 With **tmux 3.2+** and an outer terminal that supports extended keys, add to

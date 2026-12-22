@@ -43,8 +43,27 @@ from ..slash_commands import SlashCommandEntry
 from .app_base import KolegaAppBase
 from .state import ConversationEntry
 from .task_list import TaskListMarkdown
+from .terminal_graphics import sanitize_placeholder_text
 from .tool_presentation import command_preview, entry_command, entry_paths, tool_title
 from .transcript_scrollbar import TranscriptScrollBar
+
+
+def _release_entry_image_owner(widget: Widget) -> None:
+    app = getattr(widget, "app", None)
+    if app is None:
+        return
+    entry = getattr(widget, "entry", None)
+    if entry is None:
+        return
+    try:
+        current = app._entry_widgets.get(entry.entry_id)
+    except Exception:
+        current = None
+    if current is not None and current is not widget:
+        return
+    service = getattr(app, "_terminal_images", None)
+    if service is not None:
+        service.release_owner(entry.entry_id)
 
 
 class _CompletedReplyVisual(RichVisual):
@@ -122,7 +141,15 @@ class ConversationEntryWidget(Static):
             self.entry.tone,
             len(self.entry.full_content),
             repr(self.entry.edit_preview),
+            tuple((block.media_type, len(block.data), id(block)) for block in self.entry.ui_images),
         )
+
+    def refresh_images(self) -> None:
+        self._content_snapshot = None
+        self.refresh_content()
+
+    def on_unmount(self) -> None:
+        _release_entry_image_owner(self)
 
     def render_line(self, y: int) -> Strip:
         strip = super().render_line(y)
@@ -148,7 +175,7 @@ class ConversationEntryWidget(Static):
         text = "\n".join(lines)
         if not text.strip():
             return None
-        return selection.extract(text), "\n"
+        return sanitize_placeholder_text(selection.extract(text)), "\n"
 
 
 def _with_selection_offsets(strip: Strip, y: int) -> Strip:
@@ -429,6 +456,13 @@ class ToolEntryWidget(Vertical):
     def on_mount(self) -> None:
         self.refresh_content()
 
+    def on_unmount(self) -> None:
+        _release_entry_image_owner(self)
+
+    def refresh_images(self) -> None:
+        self._preview_key = ""
+        self.refresh_content()
+
     def on_resize(self, event: events.Resize) -> None:
         self.refresh_content()
 
@@ -496,7 +530,8 @@ class ToolEntryWidget(Vertical):
                 self._body_content = body_content
 
         width = max(0, self.content_size.width - (4 if self.has_class("agent-activity") else 2))
-        preview_key = repr((self.entry.edit_preview, self.entry.tool_display, width))
+        image_key = tuple((block.media_type, len(block.data), id(block)) for block in self.entry.ui_images)
+        preview_key = repr((self.entry.edit_preview, self.entry.tool_display, width, image_key))
         if preview_key == self._preview_key:
             return
         self._preview_key = preview_key
