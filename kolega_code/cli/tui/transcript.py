@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import time
 from dataclasses import replace
@@ -16,7 +18,7 @@ from rich.table import Table
 from rich.text import Text
 
 from kolega_code.agent import AgentEvent
-from kolega_code.events import KnownEventType
+from kolega_code.events import ArtifactRef, KnownEventType
 from kolega_code.llm.models import (
     ImageBlock,
     Message,
@@ -34,6 +36,7 @@ from kolega_code.tool_subjects import (
     sanitize_tool_display,
     sanitize_tool_subject,
 )
+from kolega_code.utils.images import cached_ascii_thumbnail_from_base64
 
 from .. import messages, theme
 from ..skills import skill_activation_label, skill_names_in_text
@@ -55,6 +58,7 @@ from . import app_base as tui_app_base
 from . import pacing as tui_pacing
 from . import widgets as tui_widgets
 from .sub_agent_screen import SubAgentEntryWidget
+from .terminal_images import image_blocks_from_payload
 from .widgets import ConversationEntryWidget, JumpToBottomBar, ToolEntryWidget
 from .tool_presentation import edit_previews, entry_paths, merge_edit_preview, path_label, tool_title
 
@@ -128,6 +132,41 @@ def _precompute_block_thumbnail(block: object) -> None:
     elif isinstance(block, ToolResult) and isinstance(block.content, list):
         for inner in block.content:
             _precompute_block_thumbnail(inner)
+
+
+def _split_content_blocks(content: object) -> tuple[str, tuple[ImageBlock, ...]]:
+    if isinstance(content, str):
+        return content, ()
+    if not isinstance(content, list):
+        return str(content), ()
+    texts: list[str] = []
+    images: list[ImageBlock] = []
+    for item in content:
+        if isinstance(item, TextBlock):
+            texts.append(item.text)
+        elif isinstance(item, ImageBlock):
+            if item.image_type == "base64" and item.data:
+                images.append(item)
+            else:
+                texts.append(item.to_markdown())
+        elif isinstance(item, ToolResult):
+            text, nested = _split_content_blocks(item.content)
+            if text:
+                texts.append(text)
+            images.extend(nested)
+        else:
+            texts.append(item.to_markdown() if hasattr(item, "to_markdown") else str(item))
+    return "\n\n".join(part for part in texts if part), tuple(images)
+
+
+def _strip_image_fallbacks(text: str, images: tuple[ImageBlock, ...]) -> str:
+    for block in images:
+        if block.image_type != "base64":
+            continue
+        fallback = cached_ascii_thumbnail_from_base64(block.data, block.media_type)
+        if fallback and fallback in text:
+            text = text.replace(fallback, "", 1)
+    return text.strip()
 
 
 class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
@@ -265,16 +304,30 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
             return entries
 
         pending_text: list[str] = []
+        pending_images: list[ImageBlock] = []
 
         def flush_text() -> None:
             text = "\n".join(part for part in pending_text if part).strip()
+            images = tuple(pending_images)
             pending_text.clear()
-            if text:
-                entries.append(self._conversation_entry_for_text(message.role, text))
+            pending_images.clear()
+            if text or images:
+                entry = (
+                    self._conversation_entry_for_text(message.role, text)
+                    if text
+                    else ConversationEntry(kind=self._entry_kind_for_role(message.role), content="")
+                )
+                entry.ui_images = images
+                entries.append(entry)
 
         for block in message.content:
             if isinstance(block, TextBlock):
                 pending_text.append(block.text)
+            elif isinstance(block, ImageBlock):
+                if block.image_type == "base64" and block.data:
+                    pending_images.append(block)
+                else:
+                    pending_text.append(block.to_markdown())
             elif isinstance(block, (ThinkingBlock, ResponsesReasoningBlock)):
                 # Restore reasoning as the same collapsed thinking row the live
                 # transcript shows. Anthropic carries plaintext `thinking`; flash
@@ -329,7 +382,7 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
                     remember_tool_entry(block, entry)
             elif isinstance(block, ToolResult):
                 flush_text()
-                text = self._tool_content_to_text(block.content)
+                text, images = _split_content_blocks(block.content)
                 entry = self._restored_tool_entry_for_result(block, text, pending_tool_entries)
                 if entry is None:
                     entries.append(
@@ -342,6 +395,7 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
                             tool_call_id=getattr(block, "execution_id", None),
                             tool_error_kind=block.error_kind,
                             full_content=self._capped_tool_text(text),
+                            ui_images=images,
                         )
                     )
                 else:
@@ -354,6 +408,7 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
                     entry.tool_call_id = getattr(block, "execution_id", None) or entry.tool_call_id
                     entry.tool_error_kind = block.error_kind
                     entry.full_content = self._capped_tool_text(text)
+                    entry.ui_images = images or entry.ui_images
                     if forget_tool_entry is not None:
                         forget_tool_entry(entry)
 
@@ -543,6 +598,9 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
         tool_display = sanitize_tool_display(content.get("tool_display"))
         tool_error_kind = str(content.get("tool_error_kind") or "") or None
         text = str(content.get("text") or "")
+        images = image_blocks_from_payload(content.get("images"))
+        if images:
+            text = _strip_image_fallbacks(text, images)
         if tool_name == QUESTION_TOOL_NAME and message_type in {"tool_call", "tool_result"}:
             return
         entry = self._find_tool_entry(tool_call_id, tool_name)
@@ -577,6 +635,7 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
                 tool_display=tool_display,
                 tool_error_kind=tool_error_kind,
                 full_content=full_content,
+                ui_images=images,
             )
             # A preview event can land before this entry exists; apply any stash now.
             pending = getattr(self, "_pending_edit_previews", None)
@@ -594,8 +653,66 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
         entry.tool_subject = tool_subject or entry.tool_subject
         entry.tool_display = tool_display or entry.tool_display
         entry.tool_error_kind = tool_error_kind
+        if images:
+            entry.ui_images = images
         if entry.tool_call_id:
             self._tool_entries[entry.tool_call_id] = entry
+        self._invalidate_conversation(entry)
+
+    def _schedule_tool_image_artifacts(self, event: AgentEvent) -> None:
+        refs = [ref for ref in event.artifacts if ref.purpose == "image" and str(ref.media_type).startswith("image/")]
+        if not refs:
+            return
+        content = event.content
+        tool_name = str(content.get("tool_description") or content.get("tool_name") or "tool")
+        tool_call_id = str(content.get("tool_call_id") or "")
+        self.run_worker(
+            self._resolve_tool_image_artifacts(tool_call_id, tool_name, refs),
+            name="tool-image-artifacts",
+            group="terminal-images",
+        )
+
+    async def _resolve_tool_image_artifacts(self, tool_call_id: str, tool_name: str, refs: list[ArtifactRef]) -> None:
+        store = getattr(self.recording_connection_manager, "artifact_store", None)
+        blocks: list[ImageBlock] = []
+        for ref in refs:
+            try:
+                if store is not None:
+                    raw = await store.open(ref)
+                elif ref.path:
+                    raw = await asyncio.to_thread(Path(ref.path).read_bytes)
+                else:
+                    continue
+            except Exception:
+                continue
+            blocks.append(
+                ImageBlock(
+                    image_type="base64",
+                    media_type=ref.media_type,
+                    data=base64.b64encode(raw).decode("ascii"),
+                )
+            )
+        if not blocks:
+            return
+        entry = self._find_tool_entry(tool_call_id, tool_name)
+        if entry is None:
+            return
+        self._attach_images_to_entry(entry, tuple(blocks))
+
+    def _attach_images_to_entry(self, entry: ConversationEntry, images: tuple[ImageBlock, ...]) -> None:
+        if not images:
+            return
+        entry.ui_images = images
+        if entry.full_content:
+            entry.full_content = _strip_image_fallbacks(entry.full_content, images)
+        if entry.kind in {"tool_result", "tool_error"} and entry.full_content:
+            entry.content = (
+                self._tool_result_preview(entry.full_content)
+                if entry.kind == "tool_result"
+                else self._truncate_tool_text(entry.full_content)
+            )
+        else:
+            entry.content = _strip_image_fallbacks(entry.content, images)
         self._invalidate_conversation(entry)
 
     def _apply_tool_streaming_update(self, content: dict) -> None:
@@ -1865,21 +1982,24 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
             return self._format_startup_entry(entry)
         streaming = None if entry.complete else theme.g(Glyph.ELLIPSIS)
         if entry.kind == "user":
-            return self._format_indented_text(entry.content, prefix=(theme.g(Glyph.USER) + " ", Color.USER))
+            return self._with_entry_images(
+                self._format_indented_text(entry.content, prefix=(theme.g(Glyph.USER) + " ", Color.USER)),
+                entry,
+            )
         if entry.kind == "peer_message":
             sender = "peer"
             origin = entry.origin
             if isinstance(origin, dict) and origin.get("title"):
                 sender = str(origin["title"])
             header = theme.role_header(theme.g(Glyph.SUB_AGENT), f"← {sender}", Color.TOOL)
-            return self._entry_renderable(header, entry.content)
+            return self._with_entry_images(self._entry_renderable(header, entry.content), entry)
         if entry.kind == "assistant":
             prefix = (theme.g(Glyph.AGENT) + " ", Color.AGENT)
             if entry.complete and entry.content.strip():
-                return self._glyph_markdown_entry(prefix, entry.content)
+                return self._with_entry_images(self._glyph_markdown_entry(prefix, entry.content), entry)
             if not entry.complete:
                 return self._streaming_indented_renderable(entry, prefix=prefix)
-            return self._format_indented_text(entry.content, prefix=prefix)
+            return self._with_entry_images(self._format_indented_text(entry.content, prefix=prefix), entry)
         if entry.kind == "thinking":
             if not entry.complete:
                 return self._streaming_indented_renderable(entry, body_style="italic dim")
@@ -1890,7 +2010,7 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
             return self._entry_renderable(header, entry.content)
         if entry.kind == "queued":
             header = theme.role_header(Glyph.STATUS, "Queued", Color.ACCENT)
-            return self._entry_renderable(header, entry.content, body_style="dim")
+            return self._with_entry_images(self._entry_renderable(header, entry.content, body_style="dim"), entry)
         if entry.kind == "plan":
             header = theme.role_header(Glyph.PLAN, "Plan", Color.SUCCESS)
             if entry.content.strip():
@@ -1937,6 +2057,15 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
         if body is None:
             return header_text
         return Group(header_text, self._format_indented_text(body, style=body_style))
+
+    def _entry_image_renderable(self, entry: ConversationEntry) -> RenderableType:
+        parts = [self._terminal_images.render_block(entry.entry_id, block) for block in entry.ui_images]
+        return Padding(Group(*parts), (0, 0, 0, theme.TRANSCRIPT_INDENT))
+
+    def _with_entry_images(self, renderable: RenderableType, entry: ConversationEntry) -> RenderableType:
+        if not entry.ui_images:
+            return renderable
+        return Group(renderable, self._entry_image_renderable(entry))
 
     def _streaming_indented_renderable(
         self,
@@ -2056,21 +2185,23 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
         """Inline diff/file-head preview for an edit tool, or None to hide the preview region."""
         previews = edit_previews(entry.edit_preview)
         paths = entry_paths(entry)
-        if not previews:
+        parts: list[RenderableType] = []
+        if previews:
+            try:
+                show_path = len(paths) != 1 or len(previews) != 1
+                parts = [self._build_edit_preview(preview, show_path=show_path, width=width) for preview in previews]
+                seen = {preview.get("path") for preview in previews}
+                if show_path:
+                    parts.extend(path_label(path, width) for path in paths if path not in seen)
+            except Exception:
+                parts = []
+        elif len(paths) > 1:
             # Pending, failed, binary/no-op, and restored patches may have no
             # diff events. Keep their files identifiable without a title list.
-            return Group(*(path_label(path, width) for path in paths)) if len(paths) > 1 else None
-        try:
-            show_path = len(paths) != 1 or len(previews) != 1
-            parts: list[RenderableType] = [
-                self._build_edit_preview(preview, show_path=show_path, width=width) for preview in previews
-            ]
-            seen = {preview.get("path") for preview in previews}
-            if show_path:
-                parts.extend(path_label(path, width) for path in paths if path not in seen)
-            return Group(*parts)
-        except Exception:
-            return None
+            parts.extend(path_label(path, width) for path in paths)
+        if entry.ui_images:
+            parts.append(self._entry_image_renderable(entry))
+        return Group(*parts) if parts else None
 
     def _build_edit_preview(self, preview: dict, *, show_path: bool = True, width: int | None = None) -> Group:
         kind = str(preview.get("kind") or "")

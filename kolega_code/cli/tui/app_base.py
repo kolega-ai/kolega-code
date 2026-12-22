@@ -71,6 +71,7 @@ if TYPE_CHECKING:
     from .bug_report import BugReportJob
     from .changes_screen import ChangesInspectorScreen
     from .context_screen import ContextInspectorScreen
+    from .image_preview_screen import ImagePreviewScreen
     from .mcp_screen import MCPScreen
     from .memory_screen import MemoryScreen
     from .onboarding_screen import OnboardingScreen
@@ -81,6 +82,8 @@ if TYPE_CHECKING:
     from .plan_approval import PlanApprovalOwner
     from .sub_agent_screen import SubAgentInspectorScreen
     from .terminal_display import TerminalDisplayNormalizer
+    from .terminal_graphics import TerminalGraphicsSupport
+    from .terminal_images import TerminalImageService
 
 
 class KolegaAppBase(App):
@@ -132,6 +135,7 @@ class KolegaAppBase(App):
         _memory_screen: MemoryScreen | None
         _mcp_screen: MCPScreen | None
         _context_screen: ContextInspectorScreen | None
+        _image_preview_screen: ImagePreviewScreen | None
         #: Screens running an MCP operation that must not be interrupted.
         _mcp_in_flight: set[object]
         _onboarding_screen: OnboardingScreen | None
@@ -245,6 +249,8 @@ class KolegaAppBase(App):
         _pending_question: tui_state.PendingQuestion | None
         _pending_approval: tui_state.PendingApproval | None
         _pending_image_attachments: list[dict]
+        _terminal_graphics_support: TerminalGraphicsSupport
+        _terminal_images: TerminalImageService
         _queued_messages: list[tui_state.QueuedMessage]
         _queued_message_seq: int
         _vision_warning_shown: bool
@@ -526,6 +532,7 @@ class KolegaAppBase(App):
         # Cross-mixin methods — transcript.py
         # ------------------------------------------------------------------
         def _add_tool_message(self, message_type: str, content: dict) -> None: ...
+        def _schedule_tool_image_artifacts(self, event: AgentEvent) -> None: ...
         def _apply_edit_preview(self, content: dict) -> None: ...
         def _apply_stream_chunk(self, chunk: dict, *, kind: str) -> None: ...
         def _apply_sub_agent_edit_preview(self, event: AgentEvent) -> None: ...

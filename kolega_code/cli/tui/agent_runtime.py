@@ -86,6 +86,7 @@ from . import mcp_ops
 from . import state as tui_state
 from . import transcript as tui_transcript
 from . import widgets as tui_widgets
+from .terminal_images import image_blocks_from_attachments
 
 
 #: Event types carried on the stream purely so it is a complete, replayable
@@ -1367,7 +1368,12 @@ class AgentRuntimeMixin(tui_app_base.KolegaAppBase):
         while the transcript keeps the raw text.
         """
         self._queued_message_seq += 1
-        entry = tui_state.ConversationEntry(kind="queued", content=text, tone=None)
+        entry = tui_state.ConversationEntry(
+            kind="queued",
+            content=text,
+            tone=None,
+            ui_images=image_blocks_from_attachments(attachments),
+        )
         entry.origin = origin
         queued = tui_state.QueuedMessage(
             queue_id=f"queued-{self._queued_message_seq}",
@@ -1794,6 +1800,8 @@ class AgentRuntimeMixin(tui_app_base.KolegaAppBase):
         message_type = event.content.get("message_type", "message")
         if message_type in {"tool_call", "tool_result", "tool_error"}:
             self._add_tool_message(message_type, event.content)
+            if message_type in {"tool_result", "tool_error"} and not event.content.get("images"):
+                self._schedule_tool_image_artifacts(event)
         elif message_type == "workflow_start":
             self._handle_workflow_start(event.content)
         elif message_type == "workflow_phase":

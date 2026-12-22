@@ -472,6 +472,14 @@ def ascii_thumbnail_from_base64(data: str, media_type: str, *, width: int = 40, 
     return rendered
 
 
+def cached_ascii_thumbnail_from_base64(
+    data: str, media_type: str, *, width: int = 40, height: int = 20
+) -> Optional[str]:
+    key = (media_type, width, height, len(data), hash(data))
+    with _thumbnail_cache_lock:
+        return _thumbnail_cache.get(key)
+
+
 def _render_ascii_thumbnail(data: str, media_type: str, width: int, height: int) -> str:
     from PIL import Image
 

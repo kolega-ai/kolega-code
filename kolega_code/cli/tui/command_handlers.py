@@ -61,6 +61,7 @@ from . import constants as tui_constants
 from . import mcp_ops
 from . import state as tui_state
 from . import widgets as tui_widgets
+from .terminal_images import image_blocks_from_attachments
 from .bug_report import BugReportJob, diagnostics_summary_lines
 
 
@@ -273,7 +274,13 @@ class CommandHandlersMixin(tui_app_base.KolegaAppBase):
             self._set_settings_status(messages.SETTINGS_REQUIRED, tone="warning")
             return
         attachments = self._build_mention_attachments(prompt)
-        self._add_conversation_entry(tui_state.ConversationEntry(kind="user", content=prompt))
+        self._add_conversation_entry(
+            tui_state.ConversationEntry(
+                kind="user",
+                content=prompt,
+                ui_images=image_blocks_from_attachments(attachments),
+            )
+        )
         self.agent_worker = self.run_worker(
             self._process_message(prompt, attachments),
             name="kolega-turn",
