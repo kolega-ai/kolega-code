@@ -145,7 +145,7 @@ tinker = [
     # tinker-cookbook leaves transformers unbounded above from 0.5.9 on, so this
     # pin is ours: the audit needs a release fixed for CVE-2026-9856 (5.10.0)
     # and CVE-2026-80047 (5.17.0).
-    "transformers==5.20.2",
+    "transformers==5.25.0",
 ]
 dev = [
     "genbadge[coverage]==1.1.3",
