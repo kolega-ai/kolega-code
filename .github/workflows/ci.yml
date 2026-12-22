@@ -250,8 +250,15 @@ jobs:
             -o /tmp/eval-bundle-requirements.txt \
             --quiet
           diff -u kolega_code/agent/eval/bundle-requirements.txt /tmp/eval-bundle-requirements.txt
+          # Accepted as of 2026-12-22: pillow 13.0.0 (GHSA-rr9w-vmjp-9cg9 /
+          # CVE-2026-137940) is the latest Pillow release; the upstream fix
+          # merged 2026-11-27 but is unreleased, and every version <= 13.0.0
+          # is affected. Revisit when Pillow publishes a fixed release and
+          # bump pyproject.toml, uv.lock and bundle-requirements here.
           uvx --from pip-audit==2.10.1 pip-audit \
             -r kolega_code/agent/eval/bundle-requirements.txt \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9 \
+            --ignore-vuln CVE-2026-137940 \
             --no-deps \
             --disable-pip \
             --progress-spinner off
@@ -289,6 +296,11 @@ jobs:
           # 3.13.0 is affected, and 3.10.6+ all are), so the audit fails
           # repo-wide for every branch. Revisit when orjson publishes a fixed
           # release and bump to it.
+          # Also accepted as of 2026-12-22: pillow 13.0.0 (GHSA-rr9w-vmjp-9cg9
+          # / CVE-2026-137940). The latest Pillow release is 13.0.0 and every
+          # version <= 13.0.0 is affected; the upstream fix merged 2026-11-27
+          # but is unreleased. Revisit when Pillow publishes a fixed release
+          # and bump the runtime pin and the eval bundle together.
           # Each advisory is listed in all three id forms (PYSEC/GHSA/CVE):
           # --ignore matches only the primary id, and which form the OSV
           # service reports as primary has been observed to vary.
@@ -299,6 +311,7 @@ jobs:
             --ignore PYSEC-2026-4403 --ignore GHSA-8w9h-qcf8-jg86 --ignore CVE-2026-111182 \
             --ignore PYSEC-2026-4405 --ignore GHSA-xx49-6mph-j9xm --ignore CVE-2026-111189 \
             --ignore PYSEC-2026-4406 --ignore GHSA-x24x-6cph-g679 --ignore CVE-2026-120506 \
+            --ignore GHSA-rr9w-vmjp-9cg9 --ignore CVE-2026-137940 \
             > /tmp/uv-audit.json
           audit_status=$?
           set -e
