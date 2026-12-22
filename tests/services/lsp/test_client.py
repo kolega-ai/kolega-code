@@ -22,11 +22,7 @@ from kolega_code.services.lsp.client import LspClient, LspClientError, parse_pub
 
 def test_parse_content_length_from_buffer():
     """Content-Length is parsed from a well-formed header."""
-    # We test indirectly via the private method since the class is designed for
-    # subprocess I/O, but we can verify the parser directly.
     client = LspClient(["echo"])
-    # The header-parsing code is inside _process_buffer, but the private
-    # _parse_content_length is directly available to test.
     assert client._parse_content_length("Content-Length: 42\r\n") == 42  # noqa: SLF001
     assert client._parse_content_length("Content-Length: 0\r\n") == 0  # noqa: SLF001
     assert client._parse_content_length("Other: val\r\nContent-Length: 128\r\nX: y\r\n") == 128  # noqa: SLF001
@@ -59,45 +55,49 @@ def _diagnostics_notification(uri: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_process_buffer_dispatches_large_batch():
+async def test_drain_buffer_dispatches_large_batch():
     client = LspClient(["true"])
     uris: list[str] = []
     client.on_notification("textDocument/publishDiagnostics", lambda params: uris.append(params["uri"]))
     raw = b"".join(_frame(_diagnostics_notification(f"file:///f{index}.py")) for index in range(1500))
 
-    remaining = await client._process_buffer(raw)  # noqa: SLF001
+    consumed = await client._drain_buffer(raw)  # noqa: SLF001
 
-    assert remaining == b""
+    assert consumed == len(raw)
     assert uris == [f"file:///f{index}.py" for index in range(1500)]
 
 
 @pytest.mark.asyncio
-async def test_process_buffer_retains_partial_frame():
+async def test_drain_buffer_retains_partial_frame():
     client = LspClient(["true"])
     uris: list[str] = []
     client.on_notification("textDocument/publishDiagnostics", lambda params: uris.append(params["uri"]))
     first = _frame(_diagnostics_notification("file:///a.py"))
     second = _frame(_diagnostics_notification("file:///b.py"))
     split = 10
+    raw = first + second[:split]
 
-    pending = await client._process_buffer(first + second[:split])  # noqa: SLF001
+    consumed = await client._drain_buffer(raw)  # noqa: SLF001
+    pending = raw[consumed:]
     assert pending == second[:split]
     assert uris == ["file:///a.py"]
-    assert await client._process_buffer(pending + second[split:]) == b""  # noqa: SLF001
+    second_raw = pending + second[split:]
+    assert await client._drain_buffer(second_raw) == len(second_raw)  # noqa: SLF001
     assert uris == ["file:///a.py", "file:///b.py"]
 
 
 @pytest.mark.asyncio
-async def test_process_buffer_recovers_from_malformed_header():
+async def test_drain_buffer_recovers_from_malformed_header():
     client = LspClient(["true"])
     uris: list[str] = []
     client.on_notification("textDocument/publishDiagnostics", lambda params: uris.append(params["uri"]))
     malformed = b"Content-Length: abc\r\n\r\n"
     valid = _frame(_diagnostics_notification("file:///ok.py"))
+    raw = malformed + valid
 
-    remaining = await client._process_buffer(malformed + valid)  # noqa: SLF001
+    consumed = await client._drain_buffer(raw)  # noqa: SLF001
 
-    assert remaining == b""
+    assert consumed == len(raw)
     assert uris == ["file:///ok.py"]
 
 
