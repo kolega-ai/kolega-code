@@ -396,13 +396,6 @@ async def test_textual_app_renders_queued_tool_events_during_active_turn(
             )
             yield {"type": "response", "content": "done", "complete": True, "uuid": "response-1"}
 
-    async def wait_for_tool_entries(app: KolegaCodeApp, count: int) -> list:
-        while True:
-            entries = [entry for entry in app.conversation_entries if entry.kind.startswith("tool")]
-            if len(entries) >= count:
-                return entries
-            await asyncio.sleep(0.01)
-
     install_fake_agents(monkeypatch, coder_cls=_QueuingCoderAgent)
 
     project = tmp_path / "project"
@@ -414,7 +407,7 @@ async def test_textual_app_renders_queued_tool_events_during_active_turn(
     now = 10.0
     monkeypatch.setattr(app, "_now", lambda: now)
 
-    async with app.run_test():
+    async with app.run_test() as pilot:
         composer = app.query_one("#composer", ChatComposer)
         turn_status = app.query_one("#turn_status", Static)
         await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, "hi"))
@@ -427,7 +420,11 @@ async def test_textual_app_renders_queued_tool_events_during_active_turn(
         assert event_worker.group == "events"
         assert not event_worker.is_cancelled
 
-        tool_entries = await asyncio.wait_for(wait_for_tool_entries(app, 1), timeout=1)
+        await wait_for_layout(
+            pilot,
+            lambda: any(entry.kind.startswith("tool") for entry in app.conversation_entries),
+        )
+        tool_entries = [entry for entry in app.conversation_entries if entry.kind.startswith("tool")]
         assert tool_entries[0].kind == "tool_call"
         assert tool_entries[0].content == "Calling read_file"
         assert composer.placeholder == QUEUE_PLACEHOLDER
