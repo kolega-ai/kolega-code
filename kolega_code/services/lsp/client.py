@@ -375,10 +375,6 @@ class LspClient:
             if self._running:
                 self._begin_stop("Language server closed stdout")
 
-    async def _process_buffer(self, buffer: bytes) -> bytes:
-        consumed = await self._drain_buffer(buffer)
-        return buffer[consumed:]
-
     async def _drain_buffer(self, buffer: bytes | bytearray) -> int:
         """Dispatch complete messages in ``buffer``; return bytes consumed from the front."""
         offset = 0
