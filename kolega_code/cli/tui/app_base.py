@@ -71,6 +71,7 @@ if TYPE_CHECKING:
     from .bug_report import BugReportJob
     from .changes_screen import ChangesInspectorScreen
     from .context_screen import ContextInspectorScreen
+    from .image_preview_screen import ImagePreviewScreen
     from .mcp_screen import MCPScreen
     from .memory_screen import MemoryScreen
     from .onboarding_screen import OnboardingScreen
@@ -134,6 +135,7 @@ class KolegaAppBase(App):
         _memory_screen: MemoryScreen | None
         _mcp_screen: MCPScreen | None
         _context_screen: ContextInspectorScreen | None
+        _image_preview_screen: ImagePreviewScreen | None
         #: Screens running an MCP operation that must not be interrupted.
         _mcp_in_flight: set[object]
         _onboarding_screen: OnboardingScreen | None

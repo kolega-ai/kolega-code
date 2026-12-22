@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import threading
@@ -47,6 +48,12 @@ def test_grid_preserves_aspect_and_caps_dimensions() -> None:
     assert grid_for_image(1600, 900, 9, 18) == (32, 9)
     assert grid_for_image(900, 1600, 9, 18) == (18, 16)
     assert grid_for_image(100, 100, 9, 18) == (32, 16)
+
+
+def test_grid_fits_preview_bounds() -> None:
+    assert grid_for_image(1000, 400, 9, 18, max_columns=90, max_rows=40) == (90, 18)
+    assert grid_for_image(360, 640, 9, 18, max_columns=90, max_rows=40) == (45, 40)
+    assert grid_for_image(500, 500, 9, 18, max_columns=90, max_rows=40) == (80, 40)
 
 
 def test_prepare_image_encodes_bounded_png_and_ascii_fallback() -> None:
@@ -105,6 +112,49 @@ async def test_service_prepares_off_loop_and_uploads_before_refresh(monkeypatch)
     image = _first_renderable(second)
     assert image is not None
     assert image.image_id == 0x010203
+
+
+@pytest.mark.asyncio
+async def test_expanded_variant_uses_separate_upload_and_release_keeps_thumbnail() -> None:
+    block = _png_block(320, 200)
+    writes: list[str] = []
+    scheduled: list[Any] = []
+    ids = iter((101, 202))
+    service = TerminalImageService(
+        support=_enabled(),
+        write=writes.append,
+        refresh=lambda _owner: None,
+        schedule=scheduled.append,
+        id_allocator=lambda _used: next(ids),
+    )
+    service.render_block("entry-1", block)
+    await asyncio.gather(*list(service._tasks.values()))
+    thumbnail = service.render_block("entry-1", block)
+    assert isinstance(thumbnail, Group)
+    thumbnail_image = _first_renderable(thumbnail)
+    assert thumbnail_image is not None
+    assert thumbnail_image.image_id == 101
+    assert (thumbnail_image.columns, thumbnail_image.rows) == (32, 10)
+
+    service.render_block("preview-1", block, max_columns=80, max_rows=30)
+    await asyncio.gather(*list(service._tasks.values()))
+    preview = service.render_block("preview-1", block, max_columns=80, max_rows=30)
+    assert isinstance(preview, Group)
+    preview_image = _first_renderable(preview)
+    assert preview_image is not None
+    assert preview_image.image_id == 202
+    assert (preview_image.columns, preview_image.rows) == (80, 25)
+    assert "\x1b_Ga=p,U=1,i=202,c=80,r=25,q=2\x1b\\" in writes[-1]
+    assert service.image_id_for_block(block) == 101
+
+    service.release_owner("preview-1")
+    assert scheduled
+    scheduled[0]()
+    assert writes[-1] == "\x1b_Ga=d,d=I,i=202,q=2\x1b\\"
+    assert all("i=101" not in write or "a=d" not in write for write in writes)
+    restored = service.render_block("entry-1", block)
+    assert isinstance(restored, Group)
+    service.close()
 
 
 @pytest.mark.asyncio

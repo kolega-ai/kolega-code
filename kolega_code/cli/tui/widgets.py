@@ -47,6 +47,61 @@ from .terminal_graphics import sanitize_placeholder_text
 from .tool_presentation import command_preview, entry_command, entry_paths, tool_title
 from .transcript_scrollbar import TranscriptScrollBar
 
+if TYPE_CHECKING:
+    from kolega_code.llm.models import ImageBlock
+
+
+class ImagePreviewRequested(TextualMessage):
+    """Request the app to open an expanded preview for an image block."""
+
+    def __init__(self, block: "ImageBlock") -> None:
+        super().__init__()
+        self.block = block
+
+
+def _image_id_at_screen(widget: Widget, screen_x: int, screen_y: int) -> int | None:
+    region = widget.content_region
+    x = screen_x - region.x
+    y = screen_y - region.y
+    if x < 0 or y < 0 or x >= region.width or y >= region.height:
+        return None
+    try:
+        strip = widget.render_line(y)
+    except Exception:
+        return None
+    cell_x = 0
+    for segment in strip:
+        if segment.control:
+            continue
+        width = cell_len(segment.text)
+        if cell_x <= x < cell_x + width:
+            style = segment.style
+            if style is None:
+                return None
+            image_id = style.meta.get("terminal_image_id")
+            return image_id if isinstance(image_id, int) else None
+        cell_x += width
+    return None
+
+
+def _image_block_at_screen(
+    widget: Widget,
+    images: Iterable["ImageBlock"],
+    screen_x: int,
+    screen_y: int,
+) -> Optional["ImageBlock"]:
+    image_id = _image_id_at_screen(widget, screen_x, screen_y)
+    if image_id is None:
+        return None
+    service = getattr(getattr(widget, "app", None), "_terminal_images", None)
+    lookup = getattr(service, "image_id_for_block", None)
+    if not callable(lookup):
+        return None
+    for block in images:
+        if lookup(block) == image_id:
+            return block
+    return None
+
 
 def _release_entry_image_owner(widget: Widget) -> None:
     app = getattr(widget, "app", None)
@@ -147,6 +202,14 @@ class ConversationEntryWidget(Static):
     def refresh_images(self) -> None:
         self._content_snapshot = None
         self.refresh_content()
+
+    def on_click(self, event: events.Click) -> None:
+        if not self.entry.ui_images:
+            return
+        block = _image_block_at_screen(self, self.entry.ui_images, event.screen_x, event.screen_y)
+        if block is not None:
+            event.stop()
+            self.post_message(ImagePreviewRequested(block))
 
     def on_unmount(self) -> None:
         _release_entry_image_owner(self)
@@ -458,6 +521,17 @@ class ToolEntryWidget(Vertical):
 
     def on_unmount(self) -> None:
         _release_entry_image_owner(self)
+
+    def on_click(self, event: events.Click) -> None:
+        if not self.entry.ui_images:
+            return
+        preview = self._preview
+        if preview is None or not preview.display or not preview.is_attached:
+            return
+        block = _image_block_at_screen(preview, self.entry.ui_images, event.screen_x, event.screen_y)
+        if block is not None:
+            event.stop()
+            self.post_message(ImagePreviewRequested(block))
 
     def refresh_images(self) -> None:
         self._preview_key = ""

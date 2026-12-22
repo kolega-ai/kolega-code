@@ -137,6 +137,7 @@ from .tui import agent_runtime as tui_agent_runtime
 from .tui import changes_screen as tui_changes
 from .tui import command_handlers as tui_command_handlers
 from .tui import context_screen as tui_context
+from .tui import image_preview_screen as tui_image_preview
 from .tui import loop_runtime as tui_loop_runtime
 from .tui import mcp_import_screen as tui_mcp_import
 from .tui import mcp_screen as tui_mcp
@@ -447,6 +448,7 @@ class KolegaCodeApp(
         self._memory_screen: Optional[tui_memory.MemoryScreen] = None
         self._mcp_screen: Optional[tui_mcp.MCPScreen] = None
         self._context_screen: Optional[tui_context.ContextInspectorScreen] = None
+        self._image_preview_screen: Optional[tui_image_preview.ImagePreviewScreen] = None
         # Screens running an MCP operation that must not be interrupted by a turn, a
         # scheduled loop iteration or a mode switch.
         self._mcp_in_flight: set[object] = set()
@@ -1181,6 +1183,10 @@ class KolegaCodeApp(
         driver.write(data)
 
     def _refresh_entry_images(self, entry_id: str) -> None:
+        preview = self._image_preview_screen
+        if preview is not None and preview.image_owner_id == entry_id:
+            preview.refresh_image()
+            return
         try:
             widget = self._entry_widgets.get(entry_id)
         except Exception:
@@ -3006,6 +3012,13 @@ class KolegaCodeApp(
             screen.dismiss()
         except Exception:
             pass
+
+    def on_image_preview_requested(self, message: tui_widgets.ImagePreviewRequested) -> None:
+        if self._image_preview_screen is not None:
+            return
+        screen = tui_image_preview.ImagePreviewScreen(self, message.block)
+        self._image_preview_screen = screen
+        self._push_fullscreen_modal(screen)
 
     def on_sub_agent_entry_widget_pressed(self, message: tui_sub_agents.SubAgentEntryWidget.Pressed) -> None:
         activity = self._sub_agent_activity_for_entry(message.entry)

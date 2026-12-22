@@ -23,6 +23,8 @@ from kolega_code.utils.images import ascii_thumbnail_from_base64
 from .terminal_graphics import (
     MAX_GRID_COLUMNS,
     MAX_GRID_ROWS,
+    MAX_PREVIEW_GRID_COLUMNS,
+    MAX_PREVIEW_GRID_ROWS,
     TerminalGraphicsSupport,
     allocate_image_id,
     encode_delete_image,
@@ -39,10 +41,28 @@ MAX_PNG_BYTES = 2 * 1024 * 1024
 _MAX_SOURCE_PIXELS = 64_000_000
 _THUMBNAIL_SCALE = 2
 
+ImageKey = tuple[str, int, int, int, int]
+
+
+def _grid_limits(max_columns: int, max_rows: int) -> tuple[int, int]:
+    return (
+        max(1, min(int(max_columns), MAX_PREVIEW_GRID_COLUMNS)),
+        max(1, min(int(max_rows), MAX_PREVIEW_GRID_ROWS)),
+    )
+
+
+def _image_key(
+    block: ImageBlock,
+    max_columns: int = MAX_GRID_COLUMNS,
+    max_rows: int = MAX_GRID_ROWS,
+) -> ImageKey:
+    columns, rows = _grid_limits(max_columns, max_rows)
+    return (block.media_type, len(block.data), hash(block.data), columns, rows)
+
 
 @dataclass
 class PreparedImage:
-    key: tuple[str, int, int]
+    key: ImageKey
     media_type: str
     columns: int
     rows: int
@@ -78,7 +98,14 @@ class NativeImageRenderable:
         visible = max(0, min(self.columns, options.max_width))
         if visible <= 0:
             return
-        style = Style(color=image_id_color(self.image_id), bold=False, italic=False, underline=False, strike=False)
+        style = Style(
+            color=image_id_color(self.image_id),
+            bold=False,
+            italic=False,
+            underline=False,
+            strike=False,
+            meta={"terminal_image_id": self.image_id},
+        )
         for row in range(self.rows):
             cells = placeholder_row(self.image_id, row, self.columns, visible_columns=visible)
             yield Text(cells, style=style, no_wrap=True, overflow="crop")
@@ -88,18 +115,27 @@ class NativeImageRenderable:
         return Measurement(1, max(1, min(self.columns, options.max_width)))
 
 
-def grid_for_image(width: int, height: int, cell_width: int, cell_height: int) -> tuple[int, int]:
+def grid_for_image(
+    width: int,
+    height: int,
+    cell_width: int,
+    cell_height: int,
+    *,
+    max_columns: int = MAX_GRID_COLUMNS,
+    max_rows: int = MAX_GRID_ROWS,
+) -> tuple[int, int]:
     if width <= 0 or height <= 0:
         raise ValueError("image dimensions must be positive")
     cell_width = max(1, cell_width)
     cell_height = max(1, cell_height)
+    max_columns, max_rows = _grid_limits(max_columns, max_rows)
     columns_per_row = (width / height) * (cell_height / cell_width)
-    columns = MAX_GRID_COLUMNS
+    columns = max_columns
     rows = max(1, int(round(columns / columns_per_row)))
-    if rows > MAX_GRID_ROWS:
-        rows = MAX_GRID_ROWS
-        columns = max(1, min(MAX_GRID_COLUMNS, int(round(rows * columns_per_row))))
-    return max(1, min(MAX_GRID_COLUMNS, columns)), max(1, min(MAX_GRID_ROWS, rows))
+    if rows > max_rows:
+        rows = max_rows
+        columns = max(1, min(max_columns, int(round(rows * columns_per_row))))
+    return max(1, min(max_columns, columns)), max(1, min(max_rows, rows))
 
 
 def _encode_thumbnail(image: Any, columns: int, rows: int, cell_width: int, cell_height: int) -> Optional[bytes]:
@@ -124,9 +160,15 @@ def _encode_thumbnail(image: Any, columns: int, rows: int, cell_width: int, cell
 
 
 def prepare_image_block(
-    block: ImageBlock, cell_width: int, cell_height: int, *, encode_native: bool = True
+    block: ImageBlock,
+    cell_width: int,
+    cell_height: int,
+    *,
+    encode_native: bool = True,
+    max_columns: int = MAX_GRID_COLUMNS,
+    max_rows: int = MAX_GRID_ROWS,
 ) -> PreparedImage:
-    key = (block.media_type, len(block.data), hash(block.data))
+    key = _image_key(block, max_columns, max_rows)
     ascii_preview = ascii_thumbnail_from_base64(block.data, block.media_type)
     if not encode_native:
         return PreparedImage(
@@ -151,7 +193,14 @@ def prepare_image_block(
                 if width * height > _MAX_SOURCE_PIXELS:
                     raise ValueError("image exceeds preview pixel limit")
                 image = ImageOps.exif_transpose(opened).convert("RGBA")
-        columns, rows = grid_for_image(width, height, cell_width, cell_height)
+        columns, rows = grid_for_image(
+            width,
+            height,
+            cell_width,
+            cell_height,
+            max_columns=max_columns,
+            max_rows=max_rows,
+        )
         png = _encode_thumbnail(image, columns, rows, cell_width, cell_height)
         if png is None:
             raise ValueError("preview exceeded encoded size limit")
@@ -236,10 +285,10 @@ class TerminalImageService:
         self._refresh = refresh
         self._schedule = schedule or (lambda callback: callback())
         self._id_allocator = id_allocator
-        self._records: OrderedDict[tuple[str, int, int], PreparedImage] = OrderedDict()
-        self._tasks: dict[tuple[str, int, int], asyncio.Task[None]] = {}
-        self._owners: dict[str, set[tuple[str, int, int]]] = {}
-        self._key_owners: dict[tuple[str, int, int], set[str]] = {}
+        self._records: OrderedDict[ImageKey, PreparedImage] = OrderedDict()
+        self._tasks: dict[ImageKey, asyncio.Task[None]] = {}
+        self._owners: dict[str, set[ImageKey]] = {}
+        self._key_owners: dict[ImageKey, set[str]] = {}
         self._used_ids: set[int] = set()
         self._closed = False
         self._trim_scheduled = False
@@ -249,10 +298,23 @@ class TerminalImageService:
         state = "enabled" if self.support.enabled else "disabled"
         return f"{state}: {self.support.reason}"
 
-    def _key(self, block: ImageBlock) -> tuple[str, int, int]:
-        return (block.media_type, len(block.data), hash(block.data))
+    def _key(
+        self,
+        block: ImageBlock,
+        max_columns: int = MAX_GRID_COLUMNS,
+        max_rows: int = MAX_GRID_ROWS,
+    ) -> ImageKey:
+        return _image_key(block, max_columns, max_rows)
 
-    def _attach_owner(self, owner_id: str, key: tuple[str, int, int]) -> None:
+    def image_id_for_block(self, block: ImageBlock) -> Optional[int]:
+        if block.image_type != "base64" or not block.data:
+            return None
+        record = self._records.get(self._key(block))
+        if record is None or not record.uploaded:
+            return None
+        return record.image_id
+
+    def _attach_owner(self, owner_id: str, key: ImageKey) -> None:
         self._owners.setdefault(owner_id, set()).add(key)
         self._key_owners.setdefault(key, set()).add(owner_id)
 
@@ -373,10 +435,18 @@ class TerminalImageService:
             return Text(record.ascii_preview)
         return Text(f"[Image — {media_type}]", style="dim")
 
-    def render_block(self, owner_id: str, block: ImageBlock) -> RenderableType:
+    def render_block(
+        self,
+        owner_id: str,
+        block: ImageBlock,
+        *,
+        max_columns: int = MAX_GRID_COLUMNS,
+        max_rows: int = MAX_GRID_ROWS,
+    ) -> RenderableType:
         if block.image_type != "base64" or not block.data:
             return Text(block.to_markdown(), style="dim")
-        key = self._key(block)
+        columns_limit, rows_limit = _grid_limits(max_columns, max_rows)
+        key = self._key(block, columns_limit, rows_limit)
         self._attach_owner(owner_id, key)
         record = self._records.get(key)
         if record is not None:
@@ -396,15 +466,20 @@ class TerminalImageService:
                 self.support.cell_width,
                 self.support.cell_height,
                 encode_native=self.support.enabled,
+                max_columns=columns_limit,
+                max_rows=rows_limit,
             )
             self._store_prepared(prepared)
             return self._fallback(prepared, block.media_type)
-        task = loop.create_task(self._prepare(block), name="kolega-terminal-image")
+        task = loop.create_task(
+            self._prepare(block, columns_limit, rows_limit),
+            name="kolega-terminal-image",
+        )
         self._tasks[key] = task
         task.add_done_callback(lambda done, image_key=key: self._task_done(image_key, done))
         return self._fallback(None, block.media_type)
 
-    def _task_done(self, key: tuple[str, int, int], task: asyncio.Task[None]) -> None:
+    def _task_done(self, key: ImageKey, task: asyncio.Task[None]) -> None:
         if self._tasks.get(key) is task:
             self._tasks.pop(key, None)
         if task.cancelled():
@@ -414,8 +489,8 @@ class TerminalImageService:
         except Exception:
             pass
 
-    async def _prepare(self, block: ImageBlock) -> None:
-        key = self._key(block)
+    async def _prepare(self, block: ImageBlock, max_columns: int, max_rows: int) -> None:
+        key = self._key(block, max_columns, max_rows)
         try:
             prepared = await asyncio.to_thread(
                 prepare_image_block,
@@ -423,6 +498,8 @@ class TerminalImageService:
                 self.support.cell_width,
                 self.support.cell_height,
                 encode_native=self.support.enabled,
+                max_columns=max_columns,
+                max_rows=max_rows,
             )
         except asyncio.CancelledError:
             raise

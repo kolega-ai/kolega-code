@@ -49,6 +49,9 @@ support Kitty Unicode placeholders. Kolega Code detects **Ghostty** and
 graphics query and supports 24-bit colour. Other terminals keep the compact
 ASCII thumbnail fallback.
 
+Click a thumbnail to open a larger preview in the center of the screen. Press
+**Esc** or click outside the preview to close it.
+
 Automatic detection is disabled inside **tmux** and **screen**, because image
 cells need multiplexer passthrough support. To turn previews off explicitly, or
 force them on for a compatible terminal/wrapper that is not recognised, set:

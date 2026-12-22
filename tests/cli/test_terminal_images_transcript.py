@@ -8,6 +8,7 @@ import time
 
 import pytest
 from PIL import Image
+from rich.cells import cell_len
 from rich.console import Group
 
 from kolega_code.cli.tui.terminal_graphics import PLACEHOLDER, TerminalGraphicsSupport
@@ -39,6 +40,72 @@ def _has_native_image(renderable) -> bool:
     if inner is not None:
         return _has_native_image(inner)
     return False
+
+
+def _native_image(renderable) -> NativeImageRenderable | None:
+    if isinstance(renderable, NativeImageRenderable):
+        return renderable
+    if isinstance(renderable, Group):
+        for item in renderable._renderables:
+            found = _native_image(item)
+            if found is not None:
+                return found
+    inner = getattr(renderable, "renderable", None)
+    if inner is not None:
+        return _native_image(inner)
+    return None
+
+
+def _has_placeholder_cell(widget) -> bool:
+    region = widget.content_region
+    if region.width <= 0 or region.height <= 0:
+        return False
+    for y in range(region.height):
+        strip = widget.render_line(y)
+        if PLACEHOLDER in strip.text:
+            return True
+    return False
+
+
+def _placeholder_click_position(widget, image_id: int | None = None) -> tuple[int, int]:
+    region = widget.content_region
+    for y in range(region.height):
+        strip = widget.render_line(y)
+        cell_x = 0
+        for segment in strip:
+            if segment.control:
+                continue
+            width = cell_len(segment.text)
+            if PLACEHOLDER in segment.text and segment.style is not None:
+                rendered_id = segment.style.meta.get("terminal_image_id")
+                if isinstance(rendered_id, int) and (image_id is None or rendered_id == image_id):
+                    return region.x + cell_x, region.y + y
+            cell_x += width
+    raise AssertionError("no placeholder cell found")
+
+
+def _install_image_service(app, writes: list[str]) -> TerminalImageService:
+    def refresh(owner_id: str) -> None:
+        app._refresh_entry_images(owner_id)
+
+    return TerminalImageService(
+        support=TerminalGraphicsSupport(True, "test", 9, 18),
+        write=writes.append,
+        refresh=refresh,
+        schedule=lambda callback: callback(),
+        id_allocator=lambda used: len(used) + 1,
+    )
+
+
+async def _wait_for_preview_screen(pilot, app, present: bool = True, timeout: float = 10.0) -> None:
+    from kolega_code.cli.tui.image_preview_screen import ImagePreviewScreen
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if isinstance(app.screen, ImagePreviewScreen) is present:
+            return
+        await pilot.pause(0.01)
+    raise AssertionError("Timed out waiting for the image preview screen")
 
 
 @pytest.mark.asyncio
@@ -208,6 +275,121 @@ async def test_native_placeholders_upload_then_render_and_clean_up(tmp_path, mon
         assert all(strip.cell_length <= widget.size.width for strip in native_rows)
 
     assert any("a=d,d=I,i=66051" in write for write in writes)
+
+
+@pytest.mark.asyncio
+async def test_clicking_conversation_image_opens_expanded_preview_and_escape_closes(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("textual")
+    from textual.widgets import Static
+
+    from kolega_code.cli.tui.image_preview_screen import ImagePreviewScreen
+    from kolega_code.cli.tui.state import ConversationEntry
+    from kolega_code.cli.tui.widgets import ConversationEntryWidget
+
+    app = _build_sub_agent_test_app(tmp_path, monkeypatch)
+    image = _png_block(320, 200)
+    async with app.run_test() as pilot:
+        writes: list[str] = []
+        service = _install_image_service(app, writes)
+        app._terminal_images = service
+        app.conversation_entries = [
+            ConversationEntry(kind="user", content="look", ui_images=(image,), entry_id="image-entry")
+        ]
+        app._render_conversation()
+        await pilot.pause()
+        widget = app.query_one(ConversationEntryWidget)
+        await wait_for_layout(pilot, lambda: _has_native_image(widget._formatted))
+        await wait_for_layout(pilot, lambda: _has_placeholder_cell(widget))
+        screen_x, screen_y = _placeholder_click_position(widget)
+        assert await pilot.click(offset=(screen_x, screen_y))
+        await _wait_for_preview_screen(pilot, app)
+        screen = app.screen
+        assert isinstance(screen, ImagePreviewScreen)
+        content = screen.query_one("#image-preview-content", Static)
+        await wait_for_layout(pilot, lambda: _has_native_image(content.content))
+        preview_image = _native_image(content.content)
+        assert preview_image is not None
+        assert preview_image.columns > 32
+        assert preview_image.image_id == 2
+        assert service.image_id_for_block(image) == 1
+        assert any("a=t,f=100,i=2," in write for write in writes)
+        card = screen.query_one("#image-preview-card")
+        await wait_for_layout(pilot, lambda: card.region.width > 0 and content.region.width > 0)
+        assert card.region.x >= 0 and card.region.y >= 0
+        assert card.region.right <= screen.size.width
+        assert card.region.bottom <= screen.size.height
+        assert content.region.width >= preview_image.columns
+        assert content.region.height >= preview_image.rows + 1
+
+        await pilot.press("escape")
+        await _wait_for_preview_screen(pilot, app, present=False)
+        assert app._image_preview_screen is None
+        assert any("a=d,d=I,i=2" in write for write in writes)
+        assert service.image_id_for_block(image) == 1
+
+
+@pytest.mark.asyncio
+async def test_clicking_tool_image_opens_preview_and_backdrop_click_closes(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("textual")
+    from textual.widgets import Static
+
+    from kolega_code.cli.tui.image_preview_screen import ImagePreviewScreen
+    from kolega_code.cli.tui.state import ConversationEntry
+    from kolega_code.cli.tui.widgets import ToolEntryWidget
+
+    app = _build_sub_agent_test_app(tmp_path, monkeypatch)
+    first_image = _png_block(320, 100)
+    second_image = _png_block(640, 200)
+    async with app.run_test() as pilot:
+        writes: list[str] = []
+        service = _install_image_service(app, writes)
+        app._terminal_images = service
+        app.conversation_entries = [
+            ConversationEntry(
+                kind="tool_result",
+                content="",
+                tool_name="read_image",
+                tool_call_id="tool-image",
+                ui_images=(first_image, second_image),
+                entry_id="tool-image-entry",
+            )
+        ]
+        app._render_conversation()
+        await pilot.pause()
+        tool = app.query_one(ToolEntryWidget)
+        await wait_for_layout(
+            pilot,
+            lambda: (
+                tool._preview is not None
+                and service.image_id_for_block(first_image) == 1
+                and service.image_id_for_block(second_image) == 2
+                and _has_placeholder_cell(tool._preview)
+            ),
+        )
+        assert tool._preview is not None
+        screen_x, screen_y = _placeholder_click_position(tool._preview, image_id=2)
+        assert await pilot.click(offset=(screen_x, screen_y))
+        await _wait_for_preview_screen(pilot, app)
+        screen = app.screen
+        assert isinstance(screen, ImagePreviewScreen)
+        content = screen.query_one("#image-preview-content", Static)
+        await wait_for_layout(pilot, lambda: _has_native_image(content.content))
+        preview_image = _native_image(content.content)
+        assert preview_image is not None
+        assert preview_image.image_id == 3
+        assert screen._grid_key is not None
+        assert service._key(second_image, *screen._grid_key) in service._records
+        assert service._key(first_image, *screen._grid_key) not in service._records
+        preview_region = content.content_region
+        assert await pilot.click(offset=(preview_region.x, preview_region.y))
+        await pilot.pause()
+        assert isinstance(app.screen, ImagePreviewScreen)
+
+        assert await pilot.click(offset=(0, 0))
+        await _wait_for_preview_screen(pilot, app, present=False)
+        assert app._image_preview_screen is None
+        assert service.image_id_for_block(first_image) == 1
+        assert service.image_id_for_block(second_image) == 2
 
 
 @pytest.mark.asyncio
