@@ -47,13 +47,21 @@ class ScanOutcome:
     stop_reason: Optional[str] = None
 
 
+def _normalize_workspace_glob(pattern: str) -> str:
+    return pattern.replace("\\", "/").lstrip("/") or "*"
+
+
+def _pattern_matches_everything(pattern: str) -> bool:
+    return _normalize_workspace_glob(pattern) in {"*", "**", "**/*", "**/**"}
+
+
 def compile_workspace_glob(pattern: str) -> pathspec.GitIgnoreSpec:
     # pathspec is only needed to build a matcher; importing it here keeps its
     # ~18 ms of gitignore parsing and backend probing off CLI starts that never
     # scan a workspace.
     import pathspec
 
-    normalized = pattern.replace("\\", "/").lstrip("/") or "*"
+    normalized = _normalize_workspace_glob(pattern)
     # Leading slash anchors patterns without ``**`` to the workspace root,
     # matching Path.glob rather than gitignore's basename-at-any-depth behavior.
     return pathspec.GitIgnoreSpec.from_lines([f"/{normalized}"])
@@ -95,7 +103,7 @@ def scan_workspace_sync(
     started = time.monotonic()
     deadline = started + max(0.0, limits.timeout_seconds)
     root = Path(root).resolve()
-    matcher = compile_workspace_glob(pattern)
+    matcher = None if _pattern_matches_everything(pattern) else compile_workspace_glob(pattern)
     outcome = ScanOutcome()
 
     def stop(reason: str) -> bool:
@@ -126,9 +134,12 @@ def scan_workspace_sync(
         return outcome
 
     if start_dir.is_file():
-        scan_stack: list[tuple[Path, PurePosixPath]] = [(start_dir.parent, prefix.parent)]
+        relative_start = prefix.parent
+        scan_stack: list[tuple[Path, str]] = [
+            (start_dir.parent, "" if str(relative_start) == "." else relative_start.as_posix())
+        ]
     else:
-        scan_stack = [(start_dir, prefix)]
+        scan_stack = [(start_dir, "" if str(prefix) == "." else prefix.as_posix())]
 
     while scan_stack:
         if should_stop():
@@ -153,7 +164,7 @@ def scan_workspace_sync(
         except (FileNotFoundError, NotADirectoryError, PermissionError, OSError):
             continue
 
-        child_directories: list[tuple[Path, PurePosixPath]] = []
+        child_directories: list[tuple[Path, str]] = []
         for entry in sorted(discovered, key=lambda item: item.name.casefold()):
             if cancel_event is not None and cancel_event.is_set():
                 stop("cancelled")
@@ -161,8 +172,7 @@ def scan_workspace_sync(
             if time.monotonic() >= deadline:
                 stop("deadline")
                 return outcome
-            relative = relative_directory / entry.name if str(relative_directory) != "." else PurePosixPath(entry.name)
-            relative_text = relative.as_posix()
+            relative_text = f"{relative_directory}/{entry.name}" if relative_directory else entry.name
             try:
                 is_directory = entry.is_dir(follow_symlinks=False)
                 is_file = entry.is_file(follow_symlinks=False)
@@ -174,16 +184,16 @@ def scan_workspace_sync(
                     continue
                 if ignore_spec is not None and ignore_spec.match_file(relative_text + "/"):
                     continue
-                child_directories.append((Path(entry.path), relative))
-                if not include_directories or not matcher.match_file(relative_text + "/"):
+                child_directories.append((Path(entry.path), relative_text))
+                if not include_directories or (matcher is not None and not matcher.match_file(relative_text + "/")):
                     continue
                 scanned = ScannedPath(path=relative_text, is_dir=True)
             elif is_file:
-                if not include_files or not matcher.match_file(relative_text):
+                if not include_files or (matcher is not None and not matcher.match_file(relative_text)):
                     continue
                 if ignore_spec is not None and ignore_spec.match_file(relative_text):
                     continue
-                if Path(entry.name).suffix.lower() in binary_extensions:
+                if binary_extensions and Path(entry.name).suffix.lower() in binary_extensions:
                     continue
                 if max_file_size is not None:
                     try:
