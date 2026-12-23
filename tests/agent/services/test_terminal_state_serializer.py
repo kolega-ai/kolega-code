@@ -274,3 +274,33 @@ class TestTerminalStateSerializer:
         # Should not modify terminal manager
         assert "existing" in terminal_manager.terminals
         assert "existing" in terminal_manager.outputs
+
+    def test_serialize_preserves_order_for_many_outputs(self):
+        """Many outputs stay in the manager's chronological order."""
+        now = datetime.now()
+        outputs = [{"type": "stdout", "data": f"{index:05d}", "timestamp": now} for index in range(3000)]
+        terminal_manager = Mock()
+        terminal_manager.terminals = {"term1": {"created_at": now, "cwd": "/", "env": {}}}
+        terminal_manager.outputs = {"term1": outputs}
+
+        state = TerminalStateSerializer.serialize_to_model(terminal_manager, "workspace-123", "sandbox-456")
+
+        assert [output.data for output in state.outputs["term1"]] == [item["data"] for item in outputs]
+
+    def test_serialize_keeps_newest_suffix_when_truncated(self):
+        """Truncation marks the head and retains the newest outputs in order."""
+        now = datetime.now()
+        outputs = [{"type": "stdout", "data": f"{index:05d}" + "x" * 95, "timestamp": now} for index in range(3000)]
+        terminal_manager = Mock()
+        terminal_manager.terminals = {"term1": {"created_at": now, "cwd": "/", "env": {}}}
+        terminal_manager.outputs = {"term1": outputs}
+
+        state = TerminalStateSerializer.serialize_to_model(terminal_manager, "workspace-123", "sandbox-456")
+
+        serialized = state.outputs["term1"]
+        assert serialized[0].type == "truncation"
+        kept = serialized[1:]
+        assert kept
+        assert sum(len(output.data.encode("utf-8")) for output in kept) <= state.MAX_OUTPUT_PER_TERMINAL
+        assert sum(len(output.data.encode("utf-8")) for output in kept) == state.total_output_size
+        assert [output.data for output in kept] == [item["data"] for item in outputs[-len(kept) :]]
