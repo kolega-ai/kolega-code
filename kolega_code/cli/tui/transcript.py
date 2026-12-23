@@ -457,13 +457,6 @@ class TranscriptRenderingMixin(tui_app_base.KolegaAppBase):
             return "user"
         return "system"
 
-    def _tool_content_to_text(self, content: object) -> str:
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "\n\n".join(item.to_markdown() if hasattr(item, "to_markdown") else str(item) for item in content)
-        return str(content)
-
     def _accumulate_stream_entry(
         self,
         entries: list[ConversationEntry],
