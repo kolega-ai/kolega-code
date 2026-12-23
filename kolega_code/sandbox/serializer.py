@@ -29,7 +29,9 @@ class TerminalStateSerializer:
         # Serialize outputs with size tracking
         total_size = 0
         for terminal_id, outputs in terminal_manager.outputs.items():
-            terminal_outputs = []
+            kept_reversed = []
+            has_truncation = False
+            mark_truncated = False
             terminal_size = 0
 
             # Process outputs in reverse order (keep most recent)
@@ -47,22 +49,27 @@ class TerminalStateSerializer:
                     terminal_size + output_size > state.MAX_OUTPUT_PER_TERMINAL
                     or total_size + output_size > state.MAX_OUTPUT_SIZE
                 ):
-                    if not any(o.type == "truncation" for o in terminal_outputs):
-                        terminal_outputs.insert(
-                            0,
-                            TerminalOutput(
-                                type="truncation",
-                                data="[Earlier terminal output truncated due to size limits]",
-                                timestamp=datetime.now(timezone.utc),
-                                purpose=None,
-                                exit_code=None,
-                            ),
-                        )
+                    mark_truncated = not has_truncation
                     break
 
-                terminal_outputs.insert(0, terminal_output)
+                kept_reversed.append(terminal_output)
+                if terminal_output.type == "truncation":
+                    has_truncation = True
                 terminal_size += output_size
                 total_size += output_size
+
+            terminal_outputs = list(reversed(kept_reversed))
+            if mark_truncated:
+                terminal_outputs.insert(
+                    0,
+                    TerminalOutput(
+                        type="truncation",
+                        data="[Earlier terminal output truncated due to size limits]",
+                        timestamp=datetime.now(timezone.utc),
+                        purpose=None,
+                        exit_code=None,
+                    ),
+                )
 
             state.outputs[terminal_id] = terminal_outputs
 
