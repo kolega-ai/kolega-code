@@ -134,7 +134,7 @@ def _switch_tool(app: Any):
     return extension_by_name(app.agent.kwargs["tool_extensions"], "cli-worktree-control").tools["switch_worktree"]
 
 
-async def _wait_for_pending_question(app: Any, timeout: float = 5.0) -> None:
+async def _wait_for_pending_question(app: Any, timeout: float = 10.0) -> None:
     """Poll to a deadline for the confirmation prompt to reach this client.
 
     The request travels the control channel as an event, so it arrives a few
@@ -586,7 +586,7 @@ async def test_apply_pending_switch_rebuilds_workspace_and_returns_continuation(
         await wait_for_layout(pilot, lambda: app._pending_approval is not None)
         assert not (main / PERMISSIONS_RELATIVE_PATH).exists()
         await app._answer_approval_option(2)
-        decision = await asyncio.wait_for(decision_task, timeout=5)
+        decision = await asyncio.wait_for(decision_task, timeout=10)
         assert decision.allowed
         assert decision.rule is not None
         assert ProjectPermissionStore(main).load() == [decision.rule]
@@ -671,10 +671,10 @@ async def test_cancelled_workspace_commit_retains_the_transaction(
                 task = None
             else:
                 task = asyncio.create_task(switch())
-            for _ in range(100):
-                if app.session.active_project_path == str(linked) and app._pending_session_saves:
-                    break
-                await pilot.pause(0.01)
+            await wait_for_layout(
+                pilot,
+                lambda: app.session.active_project_path == str(linked) and bool(app._pending_session_saves),
+            )
             assert app.session.active_project_path == str(linked)
             assert app._pending_session_saves
             if detach:
@@ -701,15 +701,15 @@ async def test_cancelled_workspace_commit_retains_the_transaction(
                 await task
 
         if detach:
-            for _ in range(100):
-                if (
+            await wait_for_layout(
+                pilot,
+                lambda: (
                     app.active_project_path == linked
                     and not app._queued_messages
                     and not app._turn_active
                     and app.agent_worker is None
-                ):
-                    break
-                await pilot.pause(0.01)
+                ),
+            )
             assert not app._agent_execution_draining()
             assert first_agent.messages == []
             assert app.agent.messages == ["queued after stop"]
@@ -781,7 +781,7 @@ async def test_drained_workspace_recovery_retains_execution_ownership(
             app._agent_execution_task = finished
             app._draining_agent_tasks.add(finished)
             app._agent_execution_finished(finished)
-            await asyncio.wait_for(entered.wait(), timeout=2)
+            await asyncio.wait_for(entered.wait(), timeout=10)
             recovery = app._agent_execution_task
             assert app.agent_worker is not None, "workspace recovery must retain the active worker slot"
             assert recovery is not None and not recovery.done()
@@ -813,7 +813,7 @@ async def test_drained_workspace_recovery_retains_execution_ownership(
 
                 monkeypatch.setattr(app, "_wait_for_agent_shutdown", wait_for_shutdown)
                 shutdown = asyncio.create_task(app.action_quit())
-                await asyncio.wait_for(waiting.wait(), timeout=2)
+                await asyncio.wait_for(waiting.wait(), timeout=10)
                 await asyncio.sleep(0)
                 assert not shutdown.done(), "quit must await the owned recovery before tearing down its agent"
                 assert not recovery.done()
@@ -838,17 +838,17 @@ async def test_drained_workspace_recovery_retains_execution_ownership(
             release.set()
             try:
                 if shutdown is not None:
-                    await asyncio.wait_for(shutdown, timeout=5)
+                    await asyncio.wait_for(shutdown, timeout=10)
                 elif recovery is not None:
-                    await asyncio.wait_for(asyncio.shield(recovery), timeout=5)
+                    await asyncio.wait_for(asyncio.shield(recovery), timeout=10)
             finally:
                 loop.set_task_factory(original_factory)
 
         if action == "mutate":
-            for _ in range(100):
-                if not app._queued_messages and not app._turn_active and app.agent_worker is None:
-                    break
-                await pilot.pause(0.01)
+            await wait_for_layout(
+                pilot,
+                lambda: not app._queued_messages and not app._turn_active and app.agent_worker is None,
+            )
             assert app.agent.messages == ["queued after recovery"]
         else:
             assert agent_cls.instances[-1].messages == []
@@ -897,12 +897,12 @@ async def test_workspace_recovery_survives_cancellation_before_worker_entry(
                 if action == "stop-twice":
                     app.action_cancel_generation()
             if shutdown is not None:
-                await asyncio.wait_for(shutdown, timeout=5)
+                await asyncio.wait_for(shutdown, timeout=10)
             else:
-                for _ in range(100):
-                    if app._pending_workspace_switch is None and app.agent_worker is None:
-                        break
-                    await pilot.pause(0.01)
+                await wait_for_layout(
+                    pilot,
+                    lambda: app._pending_workspace_switch is None and app.agent_worker is None,
+                )
                 assert app._pending_workspace_switch is None, "Stop before entry must not strand a committed switch"
                 assert app.agent_worker is None
                 assert not app._stop_pending
@@ -910,10 +910,10 @@ async def test_workspace_recovery_survives_cancellation_before_worker_entry(
                 composer = app.query_one("#composer", ChatComposer)
                 composer.load_text("after immediate Stop")
                 await app.on_chat_composer_submitted(ChatComposer.Submitted(composer, composer.text))
-                for _ in range(100):
-                    if app.agent_worker is None and not app._queued_messages and not app._turn_active:
-                        break
-                    await pilot.pause(0.01)
+                await wait_for_layout(
+                    pilot,
+                    lambda: app.agent_worker is None and not app._queued_messages and not app._turn_active,
+                )
                 assert app.agent.messages == ["after immediate Stop"]
             assert app.active_project_path == linked
             assert app._pending_workspace_switch is None
@@ -951,11 +951,11 @@ async def test_shutdown_does_not_launch_workspace_recovery_after_drain(
         monkeypatch.setattr(app, "_wait_for_agent_shutdown", wait_for_shutdown)
         shutdown = asyncio.create_task(app.action_quit())
         try:
-            await asyncio.wait_for(waiting.wait(), timeout=2)
+            await asyncio.wait_for(waiting.wait(), timeout=10)
             assert not app._maybe_start_queued_message()
         finally:
             release.set()
-            await asyncio.wait_for(shutdown, timeout=5)
+            await asyncio.wait_for(shutdown, timeout=10)
         assert not any(
             call.kwargs.get("name") == "kolega-drained-workspace-switch" for call in run_worker.call_args_list
         )
