@@ -82,7 +82,6 @@ if TYPE_CHECKING:
     from .plan_approval import PlanApprovalOwner
     from .sub_agent_screen import SubAgentInspectorScreen
     from .terminal_display import TerminalDisplayNormalizer
-    from .terminal_graphics import TerminalGraphicsSupport
     from .terminal_images import TerminalImageService
 
 
@@ -249,7 +248,6 @@ class KolegaAppBase(App):
         _pending_question: tui_state.PendingQuestion | None
         _pending_approval: tui_state.PendingApproval | None
         _pending_image_attachments: list[dict]
-        _terminal_graphics_support: TerminalGraphicsSupport
         _terminal_images: TerminalImageService
         _queued_messages: list[tui_state.QueuedMessage]
         _queued_message_seq: int

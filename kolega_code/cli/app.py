@@ -226,7 +226,6 @@ class KolegaCodeApp(
             support = TerminalGraphicsSupport(
                 False, "truecolor output is unavailable", support.cell_width, support.cell_height
             )
-        self._terminal_graphics_support = support
         self._terminal_images = TerminalImageService(
             support=support,
             write=self._write_terminal_graphics,
