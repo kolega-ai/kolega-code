@@ -219,3 +219,28 @@ def test_document_changes_rename_file(tmp_path):
     assert result.applied is True
     assert not source.exists()
     assert dest.read_text(encoding="utf-8") == "value = 1\n"
+
+
+def test_applies_many_text_edits_across_lines_and_columns(tmp_path):
+    path = tmp_path / "many.py"
+    line = "first = old_name + second = old_name\n"
+    path.write_text(line * 200, encoding="utf-8")
+    first_start = line.index("old_name")
+    second_start = line.index("old_name", first_start + 1)
+    edits = []
+    for line_number in range(200):
+        for start in (first_start, second_start):
+            edits.append(
+                {
+                    "range": {
+                        "start": {"line": line_number, "character": start},
+                        "end": {"line": line_number, "character": start + len("old_name")},
+                    },
+                    "newText": "new_name",
+                }
+            )
+    edit = {"changes": {path.as_uri(): edits}}
+
+    _applier(tmp_path).apply(edit)
+
+    assert path.read_text(encoding="utf-8") == line.replace("old_name", "new_name") * 200

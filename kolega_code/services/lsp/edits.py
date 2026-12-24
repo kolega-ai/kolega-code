@@ -244,12 +244,18 @@ class WorkspaceEditApplier:
         return edits
 
     def apply_text_edits(self, content: str, edits: tuple[dict[str, Any], ...]) -> str:
+        lines = content.splitlines(keepends=True)
+        line_starts: list[int] = []
+        offset = 0
+        for line in lines:
+            line_starts.append(offset)
+            offset += len(line)
         resolved: list[_ResolvedTextEdit] = []
         seen_non_empty: set[tuple[int, int, str]] = set()
         for index, edit in enumerate(edits):
             edit_range = edit["range"]
-            start = self._offset_for_position(content, edit_range.get("start"))
-            end = self._offset_for_position(content, edit_range.get("end"))
+            start = self._offset_for_position(content, edit_range.get("start"), lines=lines, line_starts=line_starts)
+            end = self._offset_for_position(content, edit_range.get("end"), lines=lines, line_starts=line_starts)
             if end < start:
                 raise WorkspaceEditError("Text edit range end is before start.")
             new_text = edit["newText"]
@@ -272,12 +278,36 @@ class WorkspaceEditApplier:
             if previous.end > current.start:
                 raise WorkspaceEditError("WorkspaceEdit contains overlapping text edits.")
 
-        updated = content
-        for edit in sorted(resolved, key=lambda item: (item.start, item.index), reverse=True):
-            updated = updated[: edit.start] + edit.new_text + updated[edit.end :]
-        return updated
+        replacement_boundaries: set[int] = set()
+        for edit in ascending:
+            if edit.start != edit.end:
+                replacement_boundaries.add(edit.start)
+                replacement_boundaries.add(edit.end)
+        if any(edit.start == edit.end and edit.start in replacement_boundaries for edit in ascending):
+            # Zero-width edits touching a replacement boundary keep the legacy
+            # reverse-slice ordering.
+            updated = content
+            for edit in sorted(resolved, key=lambda item: (item.start, item.index), reverse=True):
+                updated = updated[: edit.start] + edit.new_text + updated[edit.end :]
+            return updated
 
-    def _offset_for_position(self, content: str, position: Any) -> int:
+        parts: list[str] = []
+        cursor = 0
+        for edit in ascending:
+            parts.append(content[cursor : edit.start])
+            parts.append(edit.new_text)
+            cursor = edit.end
+        parts.append(content[cursor:])
+        return "".join(parts)
+
+    def _offset_for_position(
+        self,
+        content: str,
+        position: Any,
+        *,
+        lines: list[str] | None = None,
+        line_starts: list[int] | None = None,
+    ) -> int:
         if not isinstance(position, dict):
             raise WorkspaceEditError("Text edit position must be an object.")
         line = position.get("line")
@@ -287,7 +317,14 @@ class WorkspaceEditApplier:
         if line < 0 or character < 0:
             raise WorkspaceEditError("Text edit line and character must be non-negative.")
 
-        lines = content.splitlines(keepends=True)
+        if lines is None:
+            lines = content.splitlines(keepends=True)
+        if line_starts is None:
+            line_starts = []
+            offset = 0
+            for existing_line in lines:
+                line_starts.append(offset)
+                offset += len(existing_line)
         if not lines:
             if line == 0 and character == 0:
                 return 0
@@ -298,7 +335,7 @@ class WorkspaceEditApplier:
         if line >= len(lines):
             raise WorkspaceEditError("Text edit line is outside the document.")
 
-        line_start = sum(len(existing_line) for existing_line in lines[:line])
+        line_start = line_starts[line]
         line_text = lines[line]
         line_body = line_text
         if line_body.endswith("\r\n"):
