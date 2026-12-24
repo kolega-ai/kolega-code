@@ -44,6 +44,7 @@ from ._app_test_utils import (
     install_fake_agents,
     question_payload,
     renderable_text,
+    wait_for_layout,
 )
 
 
@@ -197,11 +198,11 @@ async def test_textual_app_startup_update_check_notifies_when_newer(
         lambda: UpdateCheckResult(current_version="0.2.0", latest_version="0.3.0", update_available=True),
     )
 
-    async with app.run_test():
-        for _ in range(20):
-            if any("Update available: 0.2.0 -> 0.3.0" in entry.content for entry in app.conversation_entries):
-                break
-            await asyncio.sleep(0.05)
+    async with app.run_test() as pilot:
+        await wait_for_layout(
+            pilot,
+            lambda: any("Update available: 0.2.0 -> 0.3.0" in entry.content for entry in app.conversation_entries),
+        )
 
         assert any("Update available: 0.2.0 -> 0.3.0" in entry.content for entry in app.conversation_entries)
 
