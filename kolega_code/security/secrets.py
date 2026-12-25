@@ -240,9 +240,16 @@ def redact_secrets(
     include_environment: bool = False,
 ) -> str:
     findings = detect_secrets(text, extra_values, include_environment=include_environment)
-    for finding in reversed(findings):
-        text = text[: finding.start] + SECRET_PLACEHOLDER + text[finding.end :]
-    return text
+    if not findings:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for finding in findings:
+        parts.append(text[cursor : finding.start])
+        parts.append(SECRET_PLACEHOLDER)
+        cursor = finding.end
+    parts.append(text[cursor:])
+    return "".join(parts)
 
 
 def redact_secrets_in_obj(
