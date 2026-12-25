@@ -203,3 +203,13 @@ def test_keyword_prefixed_scan_matches_the_plain_regex(text):
 def test_case_folded_keywords_are_still_redacted(text):
     assert "hunter2hunter2" not in redact_secrets(text)
     assert SECRET_PLACEHOLDER in redact_secrets(text)
+
+
+def test_redacts_many_findings_in_one_payload():
+    line = "SERVICE_TOKEN=sk-abcdefghijklmnopqrstuvwxyz0123456789 ok\n"
+    text = line * 500
+
+    out = redact_secrets(text)
+
+    assert out == f"SERVICE_TOKEN={SECRET_PLACEHOLDER} ok\n" * 500
+    assert "sk-abcdefgh" not in out
