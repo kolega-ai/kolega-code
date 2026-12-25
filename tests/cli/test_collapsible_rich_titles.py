@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from rich.text import Text
 from textual.app import App, ComposeResult
+from textual.containers import VerticalScroll
 from textual.content import Content
 from textual.style import Style
 from textual.widgets import Collapsible, Static
@@ -124,3 +125,37 @@ def test_rich_title_styles_survive_conversion() -> None:
         span.start == 4 and span.end == len(label.plain) and isinstance(span.style, Style) and span.style.dim
         for span in label.spans
     )
+
+
+@pytest.mark.asyncio
+async def test_disclosure_scrolls_only_for_an_unscrolled_explicit_toggle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class ScrollApp(App[None]):
+        def compose(self) -> ComposeResult:
+            with VerticalScroll():
+                yield Static("top\n" * 100)
+                yield SelectableCollapsible(Static("body"), title="details", collapsed=True)
+                yield Static("bottom\n" * 100)
+
+    async with ScrollApp().run_test(size=(80, 20)) as pilot:
+        view = pilot.app.query_one(VerticalScroll)
+        collapsible = pilot.app.query_one(SelectableCollapsible)
+        await _wait_for_layout(pilot, lambda: view.virtual_size.height > view.region.height)
+        scroll_calls: list[bool] = []
+        monkeypatch.setattr(collapsible, "scroll_visible", lambda *args, **kwargs: scroll_calls.append(True))
+
+        collapsible.collapsed = False
+        await pilot.pause()
+        assert scroll_calls == []
+
+        view.scroll_to(y=0, animate=False, immediate=True)
+        await pilot.pause()
+        collapsible._on_collapsible_title_toggle(CollapsibleTitle.Toggle())
+        view.scroll_to(y=50, animate=False, immediate=True)
+        await pilot.pause()
+        assert scroll_calls == []
+
+        collapsible._on_collapsible_title_toggle(CollapsibleTitle.Toggle())
+        await pilot.pause()
+        assert scroll_calls == [True]

@@ -17,7 +17,6 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.message import Message as TextualMessage
 from textual.widgets import Collapsible, Static
-from textual.widgets._collapsible import CollapsibleTitle
 
 from .state import ConversationEntry
 from .widgets import ConversationEntryWidget, SelectableCollapsible, ToolEntryWidget
@@ -51,18 +50,7 @@ class StartupText(ConversationEntryWidget):
 
 
 class StartupDisclosure(SelectableCollapsible):
-    """Only explicit disclosure clicks may scroll the transcript to this card."""
-
-    def _watch_collapsed(self, collapsed: bool) -> None:
-        # Textual's default watcher schedules scroll_visible even on a programmatic
-        # fold, undoing the transcript's bottom anchor after the first submission.
-        self._update_collapsed(collapsed)
-        self.post_message(self.Collapsed(self) if collapsed else self.Expanded(self))
-
-    def _on_collapsible_title_toggle(self, event: CollapsibleTitle.Toggle) -> None:
-        event.prevent_default()
-        super()._on_collapsible_title_toggle(event)
-        self.call_after_refresh(self.scroll_visible)
+    """Startup disclosure whose fold state survives transcript window remounts."""
 
 
 class StartupEntryWidget(ToolEntryWidget):
