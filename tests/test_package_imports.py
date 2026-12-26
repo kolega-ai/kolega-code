@@ -65,6 +65,38 @@ import kolega_code.llm.exceptions
 assert "aiohttp" not in sys.modules, "import kolega_code.cli.main eagerly loaded: aiohttp"
 """
 
+#: The aiogram SDK (~3.5 s and ~150 MB) is only needed to instantiate the
+#: Telegram adapter. Formatting, token validation and the gateway modules that
+#: share the formatter must not load it; accessing TelegramAdapter still may.
+_AIOGRAM_CHECK = """
+import sys
+import kolega_code.gateway.adapters.telegram.formatting
+from kolega_code.gateway.adapters.telegram import chunk_text, telegram_html
+from kolega_code.gateway.adapters.telegram.validation import validate_bot_token
+import kolega_code.gateway.bridge
+import kolega_code.gateway.sessions
+import kolega_code.gateway.control_relay
+import tempfile
+from kolega_code.cli.gateway import run_gateway
+from kolega_code.cli.main import parse_args
+
+assert "aiogram" not in sys.modules, "telegram helpers eagerly loaded aiogram"
+assert validate_bot_token("123456:fake-bot-token-for-tests-only") == "123456:fake-bot-token-for-tests-only"
+assert chunk_text and telegram_html
+
+with tempfile.TemporaryDirectory() as state_dir:
+    args = parse_args(
+        ["gateway", "telegram", "setup", "--token", "123456:fake-bot-token-for-tests-only", "--state-dir", state_dir]
+    )
+    assert run_gateway(args) == 0
+assert "aiogram" not in sys.modules, "gateway telegram setup eagerly loaded aiogram"
+
+from kolega_code.gateway.adapters.telegram import TelegramAdapter
+
+assert TelegramAdapter.__name__ == "TelegramAdapter"
+assert "aiogram" in sys.modules
+"""
+
 #: httpx costs ~50 ms of client/SSL/h11 setup. The LLM error mapper classifies an
 #: httpx exception from ``sys.modules`` (it can only exist once a client imported
 #: httpx), and the OAuth refresh, catalog refresh and MCP transport paths import it
@@ -213,6 +245,22 @@ def test_cli_start_does_not_load_aiohttp() -> None:
     """
     result = subprocess.run(
         [sys.executable, "-c", _AIOHTTP_CHECK],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_telegram_helpers_do_not_load_aiogram() -> None:
+    """aiogram loads only when the Telegram adapter class is used.
+
+    Importing it costs ~3.5 s and ~150 MB. Formatting, token validation, the
+    TUI settings save path, the gateway CLI and the shared gateway modules that
+    import the formatter do not need the SDK.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", _AIOGRAM_CHECK],
         capture_output=True,
         text=True,
         timeout=120,
