@@ -146,16 +146,16 @@ async def test_disclosure_scrolls_only_for_an_unscrolled_explicit_toggle(
         monkeypatch.setattr(collapsible, "scroll_visible", lambda *args, **kwargs: scroll_calls.append(True))
 
         collapsible.collapsed = False
-        await pilot.pause()
+        assert await collapsible.wait_for_refresh()
         assert scroll_calls == []
 
         view.scroll_to(y=0, animate=False, immediate=True)
         await pilot.pause()
         collapsible._on_collapsible_title_toggle(CollapsibleTitle.Toggle())
         view.scroll_to(y=50, animate=False, immediate=True)
-        await pilot.pause()
+        assert await collapsible.wait_for_refresh()
         assert scroll_calls == []
 
         collapsible._on_collapsible_title_toggle(CollapsibleTitle.Toggle())
-        await pilot.pause()
+        assert await collapsible.wait_for_refresh()
         assert scroll_calls == [True]
