@@ -178,6 +178,18 @@ async def await_open_connections(server: StubLLMServer, expected: int) -> None:
     assert server.open_connections == expected
 
 
+async def collect_until_fixed_point(iterations: int = 5) -> None:
+    """Full-collect until a pass frees nothing, capped at ``iterations``.
+
+    A pass that returns zero proves the preceding pass already collected every
+    unreachable cycle; repeating it only rescans the worker's live heap.
+    """
+    for _ in range(iterations):
+        await asyncio.sleep(0)
+        if gc.collect() == 0:
+            break
+
+
 def collect_stranded_clients() -> None:
     """Collect vendor clients that earlier tests leaked, on a loop that swallows their reports.
 
@@ -188,8 +200,6 @@ def collect_stranded_clients() -> None:
 
     async def collect() -> None:
         asyncio.get_running_loop().set_exception_handler(lambda _loop, _context: None)
-        for _ in range(3):
-            gc.collect()
-            await asyncio.sleep(0)
+        await collect_until_fixed_point(3)
 
     asyncio.run(collect())

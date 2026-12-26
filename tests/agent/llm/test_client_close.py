@@ -8,7 +8,6 @@ counts its open connections.
 from __future__ import annotations
 
 import asyncio
-import gc
 from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -32,7 +31,12 @@ from kolega_code.llm.providers.mistral import MistralProvider
 from kolega_code.llm.providers.openai_responses import OpenAIResponsesProvider
 from kolega_code.llm.providers.perplexity_responses import PerplexityResponsesProvider
 
-from ._stub_llm_server import StubLLMServer, await_open_connections, collect_stranded_clients
+from ._stub_llm_server import (
+    StubLLMServer,
+    await_open_connections,
+    collect_stranded_clients,
+    collect_until_fixed_point,
+)
 
 SYSTEM = Message(role="system", content=[TextBlock(text="You are a helpful assistant.")])
 CLOSED_CLIENT_ERROR = "client has been closed"
@@ -269,9 +273,7 @@ def _drop_on_a_later_loop(owner: Any) -> list[dict[str, Any]]:
         reported: list[dict[str, Any]] = []
         asyncio.get_running_loop().set_exception_handler(lambda _loop, context: reported.append(context))
         holder.pop("owner")
-        for _ in range(5):
-            gc.collect()
-            await asyncio.sleep(0)
+        await collect_until_fixed_point(5)
         return reported
 
     holder: dict[str, Any] = {"owner": owner}
