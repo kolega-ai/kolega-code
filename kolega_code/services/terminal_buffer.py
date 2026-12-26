@@ -376,9 +376,23 @@ class _StreamingLineCap:
             self._line_truncated = False
             self._delta_line_counted = False
 
-    def append(self, text: str) -> bytes:
+    def append(self, text: str, encoded: Optional[bytes] = None) -> bytes:
         if not text:
             return b""
+        data = encoded if encoded is not None else text.encode("utf-8")
+        if not self._line_truncated:
+            if b"\n" not in data:
+                if self._visible_bytes + len(data) <= self._payload_bytes:
+                    self._visible_bytes += len(data)
+                    return data
+            else:
+                lines = data.split(b"\n")
+                if (
+                    self._visible_bytes + len(lines[0]) <= self._payload_bytes
+                    and max(map(len, lines)) <= self._payload_bytes
+                ):
+                    self._visible_bytes = len(lines[-1])
+                    return data
         rendered: list[str] = []
         if "\n" not in text:
             self._append_segment(text, has_newline=False, rendered=rendered)
@@ -515,7 +529,7 @@ class TerminalOutputAccumulator:
         self._spill.append(normalized)
         if self._full_delta is not None:
             self._full_delta.extend(normalized)
-        self._preview.append(self._line_cap.append(text))
+        self._preview.append(self._line_cap.append(text, normalized))
         self._delta_chars += len(text)
 
     def finalize(self) -> None:
