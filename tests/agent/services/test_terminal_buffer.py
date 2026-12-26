@@ -147,6 +147,37 @@ def test_streaming_line_cap_does_not_split_multibyte_at_boundary():
     assert len(result.text.encode("utf-8")) <= LINE_CAP_BYTES
 
 
+def test_streaming_line_cap_allows_exact_payload_without_truncation_across_chunks():
+    payload_bytes = LINE_CAP_BYTES - len(LINE_TRUNCATION_MARKER.encode("utf-8"))
+    accumulator = TerminalOutputAccumulator(None)
+    line = "é" * (payload_bytes // 2) + "a" * (payload_bytes % 2)
+    assert len(line.encode("utf-8")) == payload_bytes
+    accumulator.append_text(line)
+    accumulator.append_text("x")
+
+    result = accumulator.read_delta(10_000)
+
+    assert result.text == line + LINE_TRUNCATION_MARKER
+    assert result.line_truncated_count == 1
+    assert result.line_truncated_bytes == 1
+
+
+def test_streaming_line_cap_tracks_visible_bytes_across_newline_chunks():
+    payload_bytes = LINE_CAP_BYTES - len(LINE_TRUNCATION_MARKER.encode("utf-8"))
+    first = "a" * (payload_bytes // 2)
+    remainder = "b" * (payload_bytes - len(first))
+    second = "c" * payload_bytes
+    accumulator = TerminalOutputAccumulator(None)
+    accumulator.append_text(first)
+    accumulator.append_text(remainder + "\n" + second)
+
+    result = accumulator.read_delta(10_000)
+
+    assert result.text == first + remainder + "\n" + second
+    assert result.truncated is False
+    assert result.line_truncated_count == 0
+
+
 def test_streaming_line_cap_preserves_consecutive_and_trailing_newlines():
     accumulator = TerminalOutputAccumulator(None)
     accumulator.append_text("\n\nx\ny\n")
