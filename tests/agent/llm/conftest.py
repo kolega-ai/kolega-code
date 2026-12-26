@@ -18,7 +18,9 @@ def loopback_only(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def stub_llm(loopback_only: None) -> Iterator[StubLLMServer]:
     server = StubLLMServer()
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # HTTPServer.shutdown() blocks until serve_forever()'s poll returns; the 0.5 s
+    # default adds half a second to every teardown.
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         yield server
     finally:
