@@ -35,7 +35,7 @@ from kolega_code.llm.specs.custom_endpoints import (
 from kolega_code.mcp.config import load_mcp_config_for
 from kolega_code.services.lsp.config import LspConfig
 
-from .provider_registry import default_model_for_provider, rebuild_ui_model_options, set_custom_provider_labels
+from .provider_registry import default_model_for_provider, ensure_ui_model_options, set_custom_provider_labels
 from .settings import (
     COMPRESSION_THRESHOLD_MAX_PERCENT,
     COMPRESSION_THRESHOLD_MIN_PERCENT,
@@ -1202,7 +1202,7 @@ def build_agent_config(
     set_custom_provider_labels(
         {endpoint_id: endpoint.label or endpoint_id for endpoint_id, endpoint in config.custom_endpoints.items()}
     )
-    rebuild_ui_model_options()
+    ensure_ui_model_options()
     return config
 
 

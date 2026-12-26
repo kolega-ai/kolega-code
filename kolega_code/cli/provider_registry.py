@@ -392,15 +392,56 @@ def _build_ui_model_options() -> list[ModelOption]:
 UI_MODEL_OPTIONS = _build_ui_model_options()
 
 
+def _ui_options_signature() -> tuple[object, ...]:
+    """Every input ``_model_option`` reads, without re-deriving each option.
+
+    A full build walks all 880 catalog entries through the spec/pricing
+    accessors; the signature is a flat read of just the fields the picker
+    shows. Dict replacements (catalog overlays, custom endpoint sync) change
+    the values, and custom labels are included separately.
+    """
+    models = []
+    for (provider, model), specs in MODEL_SPECS.items():
+        thinking = specs.get("thinking_effort")
+        models.append(
+            (
+                provider,
+                model,
+                specs.get("context_length"),
+                specs.get("max_completion_tokens"),
+                specs.get("supports_vision"),
+                specs.get("featured"),
+                None if thinking is None else (thinking.options, thinking.default, thinking.mode),
+            )
+        )
+    return tuple(models), tuple(CUSTOM_PROVIDER_LABELS.items())
+
+
+_UI_OPTIONS_SIGNATURE = _ui_options_signature()
+
+
 def rebuild_ui_model_options() -> list[ModelOption]:
     """Rebuild the cached UI model list after MODEL_SPECS gains entries.
 
     ``UI_MODEL_OPTIONS`` is materialized at import time, so a runtime catalog
     overlay (``kolega-code models refresh``) has to ask for a rebuild.
     """
-    global UI_MODEL_OPTIONS
+    global UI_MODEL_OPTIONS, _UI_OPTIONS_SIGNATURE
     UI_MODEL_OPTIONS = _build_ui_model_options()
+    _UI_OPTIONS_SIGNATURE = _ui_options_signature()
     return UI_MODEL_OPTIONS
+
+
+def ensure_ui_model_options() -> list[ModelOption]:
+    """Refresh the picker list only when a source it reads has changed.
+
+    ``build_agent_config`` runs for every app construction and every settings
+    apply; rebuilding an unchanged list each time spends milliseconds deriving
+    the same 880 frozen options.
+    """
+    if _UI_OPTIONS_SIGNATURE == _ui_options_signature():
+        return UI_MODEL_OPTIONS
+    return rebuild_ui_model_options()
 
 
 def ui_provider_options() -> list[tuple[str, str]]:
