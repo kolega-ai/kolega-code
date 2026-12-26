@@ -373,7 +373,8 @@ async def test_max_tokens_capped_to_context_window(monkeypatch: pytest.MonkeyPat
     client = FakeSamplingClient(MODEL, FakeSampleResponse([FakeSequence([1], [0.1])]))
     _patch_provider(monkeypatch, client, FakeRenderer({"role": "assistant", "content": "ok"}))
 
-    # Qwen/Qwen3-8B catalog context is 32768; a huge requested cap must be clamped.
+    # A 32768 catalog context must clamp a huge requested cap.
+    monkeypatch.setitem(MODEL_SPECS, ("tinker", MODEL), {"context_length": 32768})
     provider = _make_provider()
     await provider.generate(MESSAGES, SYSTEM, GenerationParams(max_completion_tokens=1_000_000), model=MODEL)
 

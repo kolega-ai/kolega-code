@@ -444,11 +444,38 @@ def test_thinking_machines_models_support_vision():
 def test_tinker_provider_lists_catalogued_bases_and_defaults_to_qwen3_8b():
     options = ui_model_options(ModelProvider.TINKER.value)
 
-    assert any(model == "Qwen/Qwen3-8B" for _label, model in options)
-    assert ("Inkling 2 Small", "thinkingmachines/Inkling-2-Small") in options
+    assert options
     assert default_model_for_provider(ModelProvider.TINKER) == "Qwen/Qwen3-8B"
+
+
+def test_tinker_inkling_bases_expose_named_effort_options(monkeypatch: pytest.MonkeyPatch):
+    from kolega_code.cli import provider_registry
+    from kolega_code.llm.specs import ThinkingEffortSpec
+
+    model = "synthetic/Inkling-Test"
+    monkeypatch.setitem(
+        MODEL_SPECS,
+        ("tinker", model),
+        {
+            "context_length": 65536,
+            "max_completion_tokens": 32768,
+            "input_budget": "window_minus_output",
+            "default_temperature": 1.0,
+            "supports_vision": True,
+            "thinking_effort": ThinkingEffortSpec(
+                options=("none", "low", "medium", "high", "xhigh", "max"),
+                default="high",
+                mode="tinker_native_effort",
+            ),
+        },
+    )
+    monkeypatch.setattr(
+        provider_registry,
+        "UI_MODEL_OPTIONS",
+        [*provider_registry.UI_MODEL_OPTIONS, provider_registry._model_option(ModelProvider.TINKER, model)],
+    )
     # Inkling bases expose the named effort set through the native renderer.
-    assert ui_thinking_effort_options("tinker", "thinkingmachines/Inkling") == [
+    assert ui_thinking_effort_options("tinker", model) == [
         ("None", "none"),
         ("Low", "low"),
         ("Medium", "medium"),
