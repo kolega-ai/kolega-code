@@ -15,8 +15,6 @@ class MemoryCapability(StrEnum):
     READ = "read"
     WRITE = "write"
     DELETE = "delete"
-    RICH_RECALL = "rich_recall"
-    AUTOMATIC_RETENTION = "automatic_retention"
 
 
 class MemoryAccessScope(StrEnum):
