@@ -454,6 +454,31 @@ class SelectableCollapsible(Collapsible):
     def _watch_title(self, title: str) -> None:
         self._title.label = Content.from_rich_text(Text.from_markup(title, emoji=False))
 
+    def _watch_collapsed(self, collapsed: bool) -> None:
+        # Textual schedules scroll_visible for programmatic changes too, which
+        # pulls the transcript back when restored or remounted disclosures expand.
+        self._update_collapsed(collapsed)
+        self.post_message(self.Collapsed(self) if collapsed else self.Expanded(self))
+
+    def _ancestor_scroll_offsets(self) -> tuple[tuple[int, Offset], ...]:
+        offsets = []
+        node = self.parent
+        while isinstance(node, Widget):
+            offsets.append((id(node), node.scroll_offset))
+            node = node.parent
+        return tuple(offsets)
+
+    def _on_collapsible_title_toggle(self, event: CollapsibleTitle.Toggle) -> None:
+        event.prevent_default()
+        offsets = self._ancestor_scroll_offsets()
+        super()._on_collapsible_title_toggle(event)
+
+        def scroll_if_unchanged() -> None:
+            if self.is_attached and self._ancestor_scroll_offsets() == offsets:
+                self.scroll_visible()
+
+        self.call_after_refresh(scroll_if_unchanged)
+
     def compose(self) -> ComposeResult:
         yield self._title
         with self.Contents():
