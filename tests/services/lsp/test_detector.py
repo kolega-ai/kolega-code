@@ -27,6 +27,35 @@ async def test_detect_python_project(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_detect_extension_counts_follow_pathlib_suffix_rules(tmp_path: Path):
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "main.py").write_text("x = 1\n")
+    (tmp_path / ".hidden.py").write_text("x = 1\n")
+    (tmp_path / "dots.in.dir").mkdir()
+    (tmp_path / "dots.in.dir" / "component.py").write_text("x = 1\n")
+    (tmp_path / "archive.tar.py").write_text("x = 1\n")
+    (tmp_path / ".bashrc").write_text("export X=1\n")
+    (tmp_path / "notes.").write_text("x\n")
+    (tmp_path / "trailing.py.").write_text("x\n")
+
+    report = await detect_languages(tmp_path, LspRegistry())
+    python = next(d for d in report.detected if d.language_id == "python")
+    assert python.detection_reason == "pyproject.toml + 4 .py files"
+
+
+@pytest.mark.asyncio
+async def test_detect_reports_one_level_config_paths_and_ignores_deeper_ones(tmp_path: Path):
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "nested" / "deep").mkdir(parents=True)
+    (tmp_path / "nested" / "deep" / "Cargo.toml").write_text("[package]\n")
+
+    report = await detect_languages(tmp_path, LspRegistry())
+    detected = {d.language_id: d.detection_reason for d in report.detected}
+    assert detected == {"python": "backend/pyproject.toml"}
+
+
+@pytest.mark.asyncio
 async def test_detect_rust_project(tmp_path: Path):
     """A project with Cargo.toml and .rs files is detected as Rust."""
     (tmp_path / "Cargo.toml").write_text("[package]\nname='test'\n")

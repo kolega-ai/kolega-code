@@ -136,7 +136,7 @@ async def detect_languages(project_path: str | Path, registry: LspRegistry) -> D
     # Phase B: extension survey
     ext_counts: dict[str, int] = {}
     for scanned in scan.paths:
-        suffix = Path(scanned.path).suffix.lower()
+        suffix = _path_suffix(scanned.path)
         if suffix:
             ext_counts[suffix] = ext_counts.get(suffix, 0) + 1
 
@@ -231,21 +231,35 @@ async def detect_languages(project_path: str | Path, registry: LspRegistry) -> D
 # ---------------------------------------------------------------------------
 
 
+def _path_suffix(path: str) -> str:
+    """Lowercase suffix matching ``Path(path).suffix.lower()`` for scan paths."""
+    name = path.rsplit("/", 1)[-1]
+    dot = name.rfind(".")
+    return name[dot:].lower() if 0 < dot < len(name) - 1 else ""
+
+
 def _detect_config_signals(
     scanned_paths: list[str], all_languages: dict[str, Any]
 ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     """Derive root/one-level signals from the already bounded path snapshot."""
-    shallow = [path for path in (Path(raw_path) for raw_path in scanned_paths) if len(path.parts) <= 2]
-    root_names = {path.name for path in shallow if len(path.parts) == 1}
+    shallow: list[tuple[str, str]] = []
+    root_names: set[str] = set()
+    for path in scanned_paths:
+        if path.count("/") > 1:
+            continue
+        name = path.rsplit("/", 1)[-1]
+        shallow.append((name, path))
+        if "/" not in path:
+            root_names.add(name)
 
     config_hits: dict[str, list[str]] = {}
     filename_hits: dict[str, list[str]] = {}
     for lang_id, spec in all_languages.items():
         configs: list[str] = []
         for pattern in spec.config_files:
-            for path in shallow:
-                if fnmatch.fnmatchcase(path.name, pattern):
-                    configs.append(path.as_posix())
+            for name, path in shallow:
+                if fnmatch.fnmatchcase(name, pattern):
+                    configs.append(path)
         if configs:
             config_hits[lang_id] = sorted(dict.fromkeys(configs))
 
