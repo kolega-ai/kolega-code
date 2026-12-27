@@ -12,7 +12,6 @@ def test_tracker_counts_distinct_subjects_and_dedupes() -> None:
     assert tracker.record("example.com") == 1
     assert tracker.record("Example.com ") == 1
     assert tracker.record("other.test") == 2
-    assert tracker.distinct_count == 2
 
 
 def test_connect_failure_message_first_host() -> None:

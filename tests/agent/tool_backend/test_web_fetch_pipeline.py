@@ -159,7 +159,7 @@ async def test_retriever_tls_failure_gets_secure_message_and_is_not_counted() ->
     message = str(excinfo.value)
     assert "Could not establish a secure connection to example.com" in message
     assert "may restrict outbound network access" not in message
-    assert tracker.distinct_count == 0
+    assert tracker.record("other.example") == 1
 
 
 @pytest.mark.asyncio
