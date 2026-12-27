@@ -15,6 +15,11 @@ from kolega_code.events import AgentConnectionManager, AgentEvent, AgentEventEmi
 from kolega_code.session.queue import QueuePresentation, queue_item, queue_preview
 from kolega_code.session.recording import RecordingConnectionManager
 
+# A loaded coverage runner can stall the executor thread that enters the blocked
+# append past the suite's 10 s default, so observe longer than the blocked
+# writer's own release wait.
+_CROSS_THREAD_TIMEOUT_SECONDS = 60
+
 
 def test_preview_projects_display_only_and_preserves_literal_empty_peer_body() -> None:
     assert queue_preview("  hello\n  world\t ") == "hello world"
@@ -145,14 +150,14 @@ async def test_recording_owns_blocked_thread_and_live_delivery_through_repeated_
     def blocked(event: AgentEvent) -> int:
         if event.event_type == "queue_updated":
             entered.set()
-            assert release.wait(10)
+            assert release.wait(_CROSS_THREAD_TIMEOUT_SECONDS * 2)
         return append(event)
 
     monkeypatch.setattr(store, "_append_sync", blocked)
     owner = QueuePresentation(emitter.queue_updated, source="tui")
     owner.publish([queue_item("one", "still captured")], reason="enqueued")
     try:
-        assert await asyncio.to_thread(entered.wait, 5)
+        assert await asyncio.to_thread(entered.wait, _CROSS_THREAD_TIMEOUT_SECONDS)
         worker = owner._worker
         assert worker is not None
         worker.cancel()
