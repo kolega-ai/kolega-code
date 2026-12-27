@@ -45,10 +45,6 @@ class ConnectFailureTracker:
         self._subjects.add(subject.strip().lower())
         return len(self._subjects)
 
-    @property
-    def distinct_count(self) -> int:
-        return len(self._subjects)
-
 
 def looks_like_tls_failure(detail: str) -> bool:
     lowered = detail.lower()
