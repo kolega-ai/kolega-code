@@ -1002,9 +1002,12 @@ class SessionUsageFold:
         self._summary_ready = False
 
     def _effective_state(self, key: tuple[str, str], request: _FoldedRequest) -> str:
-        if request.terminal:
-            return request.state
-        return "open" if key[0] == self._live_run_id else "abandoned"
+        return self._resolved_state(key[0], request.state, request.terminal)
+
+    def _resolved_state(self, run_id: str, state: str, terminal: bool) -> str:
+        if terminal:
+            return state
+        return "open" if run_id == self._live_run_id else "abandoned"
 
     def _apply_turn_event(self, event_type: str, boundary: Optional[tuple[str, str]]) -> None:
         if event_type == LLM_RUN_STARTED_EVENT:
@@ -1067,151 +1070,192 @@ class SessionUsageFold:
         self._event_ids.add(event.event_id)
         payload = event.payload
         event_type = event.event_type
-        key: Optional[tuple[str, str]] = None
-        if "request_id" in payload or "llm_call_id" in payload or "message" in payload:
-            request_id_value = payload.get("request_id")
-            run_id_value = payload.get("run_id")
-            if (
-                isinstance(request_id_value, str)
-                and request_id_value
-                and isinstance(run_id_value, str)
-                and run_id_value
-            ):
-                key = (run_id_value, request_id_value)
-            else:
-                key = _identity(payload)
-            if key is not None and key[0]:
-                runs_for_call = self._call_runs.get(key[1])
-                if runs_for_call is None:
-                    runs_for_call = set()
-                    self._call_runs[key[1]] = runs_for_call
-                runs_for_call.add(key[0])
+        key = self._event_key(payload)
         if event_type in (LLM_RUN_STARTED_EVENT, LLM_RUN_FINISHED_EVENT):
-            boundary = _boundary(payload)
-            self._turn_events.append((event_type, boundary))
-            if boundary is None:
-                self._malformed += 1
-                self._apply_turn_event(event_type, boundary)
-                return
-            prior_finish = False
-            if event_type == LLM_RUN_FINISHED_EVENT:
-                prior_finish = boundary in self._turn_finish_boundaries
-                self._turn_finish_boundaries.add(boundary)
-                run_counts = payload.get("counts")
-                expected = run_counts.get("requests") if isinstance(run_counts, dict) else None
-                failures = payload.get("persist_failures", 0)
-                if type(expected) is not int or expected < 0 or type(failures) is not int or failures < 0:
-                    self._malformed += 1
-                    self._apply_turn_event(event_type, boundary)
-                    return
-                self._record_finish(boundary, expected, failures)
-            target = self._runs if event_type == LLM_RUN_STARTED_EVENT else self._finished
-            if boundary in target and target[boundary] != payload:
-                self._conflicts.add(boundary)
-            inserted = boundary not in target
-            target.setdefault(boundary, payload)
-            if event_type == LLM_RUN_STARTED_EVENT:
-                if inserted:
-                    self._orphan_boundaries.discard(boundary)
-                    self._last_run_boundary[boundary[0]] = boundary
-                    if payload.get("accounting_version") != 2:
-                        self._has_non_v2_run = True
-                    elif boundary not in self._finished:
-                        self._open_v2_runs.add(boundary)
-            elif inserted:
-                if boundary in self._runs:
-                    self._open_v2_runs.discard(boundary)
-                else:
-                    self._orphan_boundaries.add(boundary)
-                if prior_finish:
-                    self._turn_coverage_dirty = True
-            self._apply_turn_event(event_type, boundary)
+            self._record_run_event(event_type, payload)
             return
         if event_type in (LLM_REQUEST_STARTED_EVENT, LLM_REQUEST_SETTLED_EVENT, LLM_USAGE_OBSERVED_EVENT):
-            boundary = _boundary(payload)
-            revision = _revision(payload)
-            if key is None or boundary is None or revision < 0:
-                self._malformed += 1
-                return
-            boundary_identities = self._boundary_facts.get(boundary)
-            if boundary_identities is None:
-                boundary_identities = set()
-                self._boundary_facts[boundary] = boundary_identities
-                if boundary not in self._runs:
-                    self._orphan_boundaries.add(boundary)
-            if key not in boundary_identities:
-                boundary_identities.add(key)
-                prior_identities = self._identity_boundary_counts.get(key, 0)
-                if prior_identities == 1:
-                    self._duplicate_boundaries += 1
-                self._identity_boundary_counts[key] = prior_identities + 1
-                expected = self._finish_expected.get(boundary)
-                if expected is not None:
-                    previous_actual = len(boundary_identities) - 1
-                    actual = previous_actual + 1
-                    self._lost_requests += max(0, expected - actual) - max(0, expected - previous_actual)
-                    self._count_mismatches += int(actual > expected) - int(previous_actual > expected)
-            self._fact_turns.add((event.epoch_id, event.turn_id))
-            request = self._facts.get(key)
-            old_payload: Optional[dict[str, Any]] = None
-            old_state = "open"
-            old_terminal = False
-            if request is None:
-                request = _FoldedRequest(payload)
-                self._facts[key] = request
-                self._fact_ids.add(key[1])
-            else:
-                old_payload = request.payload
-                old_state = request.state
-                old_terminal = request.terminal
-                if not old_terminal:
-                    self._nonterminal.get(key[0], set()).discard(key)
-            if event_type == LLM_REQUEST_SETTLED_EVENT and not request.terminal:
-                request.state = _state(payload.get("state"), "abandoned")
-                if request.state == "open" or payload.get("state") not in (
-                    "responded",
-                    "failed",
-                    "cancelled",
-                    "abandoned",
-                ):
-                    self._malformed += 1
-                    request.state = "abandoned"
-                request.terminal = True
-            if revision >= request.revision:
-                if "usage" in payload and "observation" not in payload:
-                    request.payload = {**request.payload, "observation": None}
-                request.payload = {**request.payload, **payload}
-                request.revision = revision
-            if not request.terminal:
-                self._nonterminal.setdefault(key[0], set()).add(key)
-            if self._summary_ready:
-                new_state = self._effective_state(key, request)
-                if old_payload is not None:
-                    old_effective = (
-                        old_state if old_terminal else ("open" if key[0] == self._live_run_id else "abandoned")
-                    )
-                    if old_payload is not request.payload or old_effective != new_state:
-                        self._summary.apply_contribution(old_payload, old_effective, -1)
-                        self._summary.apply_contribution(request.payload, new_state, 1)
-                else:
-                    self._summary.apply_contribution(request.payload, new_state, 1)
+            self._record_fact_event(event, event_type, payload, key)
             return
         if event_type == "turn.started":
-            self._turn_events.append((event_type, None))
-            if not self._turn_seen_marker:
-                self._turn_pre_accounting += 1
-            if self._turn_active_run is None:
-                self._turn_uninstrumented += 1
-            elif self._runs[self._turn_active_run].get("accounting_version") != 2:
-                self._turn_legacy += 1
+            self._record_turn_started()
         if event_type in (LLM_MESSAGE_EVENT, LLM_REQUEST_FAILED_EVENT, "assistant.message"):
-            if payload.get("origin_type") == "synthetic":
+            self._record_legacy_candidate(event, payload, key)
+
+    def _event_key(self, payload: dict[str, Any]) -> Optional[tuple[str, str]]:
+        if "request_id" not in payload and "llm_call_id" not in payload and "message" not in payload:
+            return None
+        key = _identity(payload)
+        if key is not None and key[0]:
+            self._call_runs.setdefault(key[1], set()).add(key[0])
+        return key
+
+    def _record_run_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        boundary = _boundary(payload)
+        self._turn_events.append((event_type, boundary))
+        if boundary is None:
+            self._malformed += 1
+            self._apply_turn_event(event_type, boundary)
+            return
+        prior_finish = False
+        if event_type == LLM_RUN_FINISHED_EVENT:
+            recorded_finish = self._record_finish_event(boundary, payload)
+            if recorded_finish is None:
+                self._apply_turn_event(event_type, boundary)
                 return
-            # Empty-run legacy identities still count toward ambiguous IDs before
-            # being skipped, so only a fully identified fact match is permanent.
-            if key is not None and key[0] and key in self._facts:
-                return
-            self._legacy_candidates.append((event, key))
+            prior_finish = recorded_finish
+        target = self._runs if event_type == LLM_RUN_STARTED_EVENT else self._finished
+        if boundary in target and target[boundary] != payload:
+            self._conflicts.add(boundary)
+        inserted = boundary not in target
+        target.setdefault(boundary, payload)
+        if event_type == LLM_RUN_STARTED_EVENT:
+            self._apply_run_start(boundary, payload, inserted)
+        elif inserted:
+            self._apply_run_finish(boundary, prior_finish)
+        self._apply_turn_event(event_type, boundary)
+
+    def _record_finish_event(self, boundary: tuple[str, str], payload: dict[str, Any]) -> Optional[bool]:
+        prior_finish = boundary in self._turn_finish_boundaries
+        self._turn_finish_boundaries.add(boundary)
+        run_counts = payload.get("counts")
+        expected = run_counts.get("requests") if isinstance(run_counts, dict) else None
+        failures = payload.get("persist_failures", 0)
+        if type(expected) is not int or expected < 0 or type(failures) is not int or failures < 0:
+            self._malformed += 1
+            return None
+        self._record_finish(boundary, expected, failures)
+        return prior_finish
+
+    def _apply_run_start(self, boundary: tuple[str, str], payload: dict[str, Any], inserted: bool) -> None:
+        if not inserted:
+            return
+        self._orphan_boundaries.discard(boundary)
+        self._last_run_boundary[boundary[0]] = boundary
+        if payload.get("accounting_version") != 2:
+            self._has_non_v2_run = True
+        elif boundary not in self._finished:
+            self._open_v2_runs.add(boundary)
+
+    def _apply_run_finish(self, boundary: tuple[str, str], prior_finish: bool) -> None:
+        if boundary in self._runs:
+            self._open_v2_runs.discard(boundary)
+        else:
+            self._orphan_boundaries.add(boundary)
+        if prior_finish:
+            self._turn_coverage_dirty = True
+
+    def _record_fact_event(
+        self,
+        event: SessionEvent,
+        event_type: str,
+        payload: dict[str, Any],
+        key: Optional[tuple[str, str]],
+    ) -> None:
+        boundary = _boundary(payload)
+        revision = _revision(payload)
+        if key is None or boundary is None or revision < 0:
+            self._malformed += 1
+            return
+        self._remember_boundary_identity(boundary, key)
+        self._fact_turns.add((event.epoch_id, event.turn_id))
+        request = self._facts.get(key)
+        old_payload: Optional[dict[str, Any]] = None
+        old_state = "open"
+        old_terminal = False
+        if request is None:
+            request = _FoldedRequest(payload)
+            self._facts[key] = request
+            self._fact_ids.add(key[1])
+        else:
+            old_payload = request.payload
+            old_state = request.state
+            old_terminal = request.terminal
+            if not old_terminal:
+                self._nonterminal.get(key[0], set()).discard(key)
+        if event_type == LLM_REQUEST_SETTLED_EVENT and not request.terminal:
+            self._settle_request(request, payload)
+        self._merge_request(request, payload, revision)
+        if not request.terminal:
+            self._nonterminal.setdefault(key[0], set()).add(key)
+        self._update_live_summary(key, request, old_payload, old_state, old_terminal)
+
+    def _remember_boundary_identity(self, boundary: tuple[str, str], key: tuple[str, str]) -> None:
+        boundary_identities = self._boundary_facts.get(boundary)
+        if boundary_identities is None:
+            boundary_identities = set()
+            self._boundary_facts[boundary] = boundary_identities
+            if boundary not in self._runs:
+                self._orphan_boundaries.add(boundary)
+        if key in boundary_identities:
+            return
+        boundary_identities.add(key)
+        prior_identities = self._identity_boundary_counts.get(key, 0)
+        if prior_identities == 1:
+            self._duplicate_boundaries += 1
+        self._identity_boundary_counts[key] = prior_identities + 1
+        expected = self._finish_expected.get(boundary)
+        if expected is None:
+            return
+        previous_actual = len(boundary_identities) - 1
+        actual = previous_actual + 1
+        self._lost_requests += max(0, expected - actual) - max(0, expected - previous_actual)
+        self._count_mismatches += int(actual > expected) - int(previous_actual > expected)
+
+    def _settle_request(self, request: _FoldedRequest, payload: dict[str, Any]) -> None:
+        request.state = _state(payload.get("state"), "abandoned")
+        if request.state == "open" or payload.get("state") not in ("responded", "failed", "cancelled", "abandoned"):
+            self._malformed += 1
+            request.state = "abandoned"
+        request.terminal = True
+
+    @staticmethod
+    def _merge_request(request: _FoldedRequest, payload: dict[str, Any], revision: int) -> None:
+        if revision < request.revision:
+            return
+        if "usage" in payload and "observation" not in payload:
+            request.payload = {**request.payload, "observation": None}
+        request.payload = {**request.payload, **payload}
+        request.revision = revision
+
+    def _update_live_summary(
+        self,
+        key: tuple[str, str],
+        request: _FoldedRequest,
+        old_payload: Optional[dict[str, Any]],
+        old_state: str,
+        old_terminal: bool,
+    ) -> None:
+        if not self._summary_ready:
+            return
+        new_state = self._effective_state(key, request)
+        if old_payload is not None:
+            old_effective = self._resolved_state(key[0], old_state, old_terminal)
+            if old_payload is not request.payload or old_effective != new_state:
+                self._summary.apply_contribution(old_payload, old_effective, -1)
+                self._summary.apply_contribution(request.payload, new_state, 1)
+        else:
+            self._summary.apply_contribution(request.payload, new_state, 1)
+
+    def _record_turn_started(self) -> None:
+        self._turn_events.append(("turn.started", None))
+        if not self._turn_seen_marker:
+            self._turn_pre_accounting += 1
+        if self._turn_active_run is None:
+            self._turn_uninstrumented += 1
+        elif self._runs[self._turn_active_run].get("accounting_version") != 2:
+            self._turn_legacy += 1
+
+    def _record_legacy_candidate(
+        self, event: SessionEvent, payload: dict[str, Any], key: Optional[tuple[str, str]]
+    ) -> None:
+        if payload.get("origin_type") == "synthetic":
+            return
+        # Empty-run legacy identities still count toward ambiguous IDs before
+        # being skipped, so only a fully identified fact match is permanent.
+        if key is not None and key[0] and key in self._facts:
+            return
+        self._legacy_candidates.append((event, key))
 
     def _set_live_run_id(self, live_run_id: Optional[str]) -> None:
         if live_run_id == self._live_run_id:
