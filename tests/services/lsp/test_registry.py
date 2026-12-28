@@ -1,5 +1,8 @@
 """Unit tests for LSP registry loading, extension lookup, server resolution, and user config merging."""
 
+from pathlib import Path
+from typing import Any
+
 from kolega_code.services.lsp import LspConfig, LspRegistry
 
 
@@ -131,3 +134,33 @@ def test_lsp_config_defaults():
     assert cfg.disabled_languages == []
     assert cfg.preferences == {}
     assert cfg.custom_servers == {}
+
+
+def test_bundled_presets_are_parsed_once_and_cloned_per_registry(monkeypatch):
+    """Parsing the YAML registry is cached; each registry gets private copies."""
+    from kolega_code.services.lsp import registry as registry_module
+
+    registry_module._bundled_presets.cache_clear()
+    reads: list[Path] = []
+    original_read_text = Path.read_text
+
+    def counting_read_text(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == registry_module._PRESETS_PATH:
+            reads.append(path)
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+    try:
+        first = LspRegistry()
+        second = LspRegistry()
+        assert len(reads) == 1
+        first_python = first.get("python")
+        second_python = second.get("python")
+        third_python = LspRegistry().get("python")
+        assert first_python is not None and second_python is not None and third_python is not None
+
+        first_python.extensions.append(".mutated")
+        assert ".mutated" not in second_python.extensions
+        assert ".mutated" not in third_python.extensions
+    finally:
+        registry_module._bundled_presets.cache_clear()
