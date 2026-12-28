@@ -48,12 +48,9 @@ class WorktreeError(RuntimeError):
         self,
         code: WorktreeErrorCode,
         message: str,
-        *,
-        worktrees: Sequence[WorktreeInfo] = (),
     ) -> None:
         super().__init__(message)
         self.code = code
-        self.worktrees = tuple(worktrees)
 
 
 def ensure_worktree_dir_ignored(project_path: Path | str) -> bool:
@@ -129,7 +126,6 @@ def resolve_worktree(source_path: Path | str, target: Path | str) -> WorktreeInf
         raise WorktreeError(
             WorktreeErrorCode.UNKNOWN_WORKTREE,
             _with_registered(f"Source path is not inside a registered worktree: {source}", worktrees),
-            worktrees=worktrees,
         )
 
     target_text = str(target)
@@ -156,7 +152,6 @@ def resolve_worktree(source_path: Path | str, target: Path | str) -> WorktreeInf
                     f"Worktree target belongs to a different repository: {canonical_target}",
                     worktrees,
                 ),
-                worktrees=worktrees,
             )
         path_match = _containing_worktree(canonical_target, worktrees)
         if path_match is not None:
@@ -168,19 +163,16 @@ def resolve_worktree(source_path: Path | str, target: Path | str) -> WorktreeInf
             raise WorktreeError(
                 WorktreeErrorCode.UNKNOWN_WORKTREE,
                 _with_registered(f"Registered worktree is missing or invalid: {match.path}", worktrees),
-                worktrees=worktrees,
             )
         return match
     if len(matches) > 1:
         raise WorktreeError(
             WorktreeErrorCode.AMBIGUOUS_WORKTREE,
             _with_registered(f"Worktree target is ambiguous: {target_text}", worktrees),
-            worktrees=worktrees,
         )
     raise WorktreeError(
         WorktreeErrorCode.UNKNOWN_WORKTREE,
         _with_registered(f"No registered worktree matches: {target_text}", worktrees),
-        worktrees=worktrees,
     )
 
 
@@ -242,7 +234,6 @@ def create_worktree(
         raise WorktreeError(
             WorktreeErrorCode.UNKNOWN_WORKTREE,
             _with_registered(f"Source path is not inside a registered worktree: {source}", worktrees),
-            worktrees=worktrees,
         )
     branch = validate_branch_name(source_worktree.path, branch)
 
@@ -252,7 +243,6 @@ def create_worktree(
         raise WorktreeError(
             WorktreeErrorCode.BRANCH_CHECKED_OUT,
             f"Branch {branch!r} is already checked out at {checked_out_at}; select it as an existing worktree.",
-            worktrees=worktrees,
         )
 
     branch_ref = f"refs/heads/{branch}"
@@ -261,7 +251,6 @@ def create_worktree(
         raise WorktreeError(
             WorktreeErrorCode.GIT_FAILED,
             f"Could not inspect local branch {branch!r}: {_git_error_detail(branch_probe)}",
-            worktrees=worktrees,
         )
     branch_exists = branch_probe.returncode == 0
     start_commit = ""
@@ -281,13 +270,11 @@ def create_worktree(
         raise WorktreeError(
             WorktreeErrorCode.DESTINATION_REGISTERED,
             f"Worktree destination is already registered: {target}",
-            worktrees=worktrees,
         )
     if target.exists() and (not target.is_dir() or any(target.iterdir())):
         raise WorktreeError(
             WorktreeErrorCode.DESTINATION_OCCUPIED,
             f"Worktree destination must be absent or an empty directory: {target}",
-            worktrees=worktrees,
         )
     _reject_other_repository_destination(source_worktree.path, target, worktrees)
 
@@ -295,7 +282,6 @@ def create_worktree(
         raise WorktreeError(
             WorktreeErrorCode.IGNORE_SETUP_FAILED,
             "Could not configure the clone-local ignore rule for managed worktrees.",
-            worktrees=worktrees,
         )
 
     if branch_exists:
@@ -307,7 +293,6 @@ def create_worktree(
         raise WorktreeError(
             WorktreeErrorCode.GIT_FAILED,
             f"Git could not create worktree {target}: {_git_error_detail(completed)}",
-            worktrees=worktrees,
         )
 
     created = _list_worktrees_strict(source_worktree.path)
@@ -316,7 +301,6 @@ def create_worktree(
         raise WorktreeError(
             WorktreeErrorCode.GIT_FAILED,
             f"Git completed but did not register the expected worktree at {target}.",
-            worktrees=created,
         )
     return result
 
@@ -436,7 +420,6 @@ def _reject_other_repository_destination(
         raise WorktreeError(
             WorktreeErrorCode.DIFFERENT_REPOSITORY,
             f"Worktree destination is inside a different repository: {target}",
-            worktrees=worktrees,
         )
 
 
