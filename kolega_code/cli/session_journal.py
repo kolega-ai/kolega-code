@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import os
+import stat
 import threading
 import uuid
 from dataclasses import dataclass, replace
@@ -20,7 +21,7 @@ from typing import Any, Callable, Iterable, Optional, cast
 from filelock import BaseFileLock, Timeout
 
 from kolega_code.llm.models import ContentBlock, Message, ToolInputKind, ToolResult
-from kolega_code.local_state import ensure_private_dir, ensure_private_file, write_private_bytes
+from kolega_code.local_state import PRIVATE_FILE_MODE, ensure_private_dir, ensure_private_file, write_private_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -733,8 +734,10 @@ class SessionJournal:
         try:
             ensure_private_dir(self.session_dir)
             fd = os.open(self.events_path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
-            ensure_private_file(self.events_path)
-            original_size = os.fstat(fd).st_size
+            event_stat = os.fstat(fd)
+            if stat.S_IMODE(event_stat.st_mode) != PRIVATE_FILE_MODE:
+                ensure_private_file(self.events_path)
+            original_size = event_stat.st_size
             written = os.write(fd, data)
             if written != len(data):
                 raise SessionJournalError(

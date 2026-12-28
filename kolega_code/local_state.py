@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -12,6 +13,13 @@ PRIVATE_FILE_MODE = 0o600
 
 def ensure_private_dir(path: Path) -> None:
     """Create a local state directory and make it owner-only when supported."""
+    try:
+        current = os.stat(path)
+    except OSError:
+        pass
+    else:
+        if stat.S_ISDIR(current.st_mode) and stat.S_IMODE(current.st_mode) == PRIVATE_DIR_MODE:
+            return
     missing: list[Path] = []
     cursor = path
     while not cursor.exists():
