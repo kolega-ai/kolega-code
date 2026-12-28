@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -180,6 +181,30 @@ def test_uncertain_append_does_not_silently_repair_duplicate_sequences(
     with pytest.raises(SessionJournalError, match="sequence gap"):
         journal.read_events(repair_tail=False)
     assert journal.events_path.read_bytes() == corrupted
+
+
+def test_append_preserves_private_modes_without_redundant_chmod(
+    owned_journal: SessionJournal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = owned_journal
+    if os.name == "nt":
+        pytest.skip("POSIX modes are not enforced on Windows")
+    chmod_calls: list[tuple[Path, int]] = []
+    real_chmod = os.chmod
+
+    def chmod(path: Path, mode: int, *args: object, **kwargs: object) -> None:
+        chmod_calls.append((Path(path), mode))
+        real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+    journal.append("private", actor="system")
+    assert chmod_calls == []
+
+    journal.session_dir.chmod(0o755)
+    journal.events_path.chmod(0o644)
+    journal.append("repaired", actor="system")
+    assert stat.S_IMODE(journal.session_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(journal.events_path.stat().st_mode) == 0o600
 
 
 def test_successful_append_keeps_listener_identity_and_isolates_listener_errors(
