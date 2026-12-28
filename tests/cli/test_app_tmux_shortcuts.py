@@ -18,7 +18,7 @@ from kolega_code.cli import messages
 from kolega_code.cli.config import config_summary
 from kolega_code.cli.session_store import SessionStore
 
-from ._app_test_utils import build_test_config, install_fake_agents
+from ._app_test_utils import build_test_config, install_fake_agents, wait_for_layout
 
 
 def _make_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -138,10 +138,7 @@ async def test_paste_clipboard_image_action_attaches_via_alt_v_path(
         composer.focus()
         composer.action_paste_clipboard_image()
         # Worker runs the clipboard read asynchronously.
-        for _ in range(20):
-            await pilot.pause()
-            if app._pending_image_attachments:
-                break
+        await wait_for_layout(pilot, lambda: len(app._pending_image_attachments) == 1)
         assert len(app._pending_image_attachments) == 1
         assert app._pending_image_attachments[0]["path"] == "clipboard"
 
