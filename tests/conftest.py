@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 
 from kolega_code.cli.config import API_KEY_ENV
 
+from . import _tmp_path_cache
+
 
 # A TUI test mounts and drops a whole Textual app, so the default thresholds trip
 # a generation-2 pass about once per test, and each pass scans the live heap
@@ -71,6 +73,8 @@ CLI_CONFIG_ENV_KEYS = {
 def pytest_configure() -> None:
     """Load local test environment variables before test modules import."""
     load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+    if os.environ.get("KOLEGA_TEST_TMP_PATH_CACHE", "1") != "0":
+        _tmp_path_cache.install()
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
