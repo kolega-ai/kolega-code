@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import contextlib
 import faulthandler
+import importlib
 import importlib.util
 import io
 import json
@@ -20,7 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, cast
 
-from kolega_code.agent import CoderAgent
 from kolega_code.config import EditProtocol
 from kolega_code.extensions import (
     ExtensionSelection,
@@ -30,31 +30,15 @@ from kolega_code.extensions import (
     cleanup_extension_bundle,
     resolve_extension_selection,
 )
-from kolega_code.llm.ledger import UsageLedger
-from kolega_code.llm.pricing import PricingResolver, usage_cost_summary
 from kolega_code.llm.specs.custom_endpoints import CUSTOM_THINKING_PRESETS
 from kolega_code.llm.specs.thinking import REASONING_REPLAY_VALUES
 
-from .ask_output import InMemorySessionJournal, SemanticStdoutPrinter
 from .session_journal import SessionJournal, SessionRecorder
-from .session_usage import SessionUsageSink
-from kolega_code.agent.custom_agents import CustomAgentCatalog, discover_custom_agents
 from kolega_code.agent.orchestration.guide import gigacode_prompt_extension
 from kolega_code.agent.prompt_provider import PromptExtension
-from kolega_code.agent.prompt_dump import (
-    dump_prompt_overrides,
-    format_prompt_dump_result,
-    format_prompt_list_result,
-    format_prompt_validation_result,
-    list_prompt_overrides,
-    validate_prompt_overrides,
-)
-from kolega_code.hooks import HookDispatcher, HookEvent, load_hook_config
 from kolega_code.llm.exceptions import LLMError, LLMBillingError, billing_error_message, llm_error_message
 from kolega_code.llm.models import Message, TextBlock
 from kolega_code.events import AgentEvent, KnownEventType
-from kolega_code.session.goal import GoalPresentation
-from kolega_code.agent.goal import GoalVerdict
 from kolega_code.session.automation import (
     AutomationDriver,
     GoalHooks,
@@ -67,7 +51,6 @@ from kolega_code.session.automation import (
 )
 from kolega_code.session.turns import TurnController, TurnHooks, TurnOutcome, TurnResult
 
-from .peer_messaging import HeadlessPeerInbox, start_headless_peer_inbox
 from .session_event_store import FileSessionEventStore
 from kolega_code.mcp.config import LoadedMCPConfig, load_mcp_config_for, server_fingerprint
 from kolega_code.mcp.service import MCPService, mcp_tool_name_adjustment_note
@@ -82,13 +65,6 @@ from kolega_code.permissions import (
     normalize_permission_mode,
 )
 from kolega_code.session.control import ControlChannel
-from kolega_code.session.composition import (
-    CompositionHost,
-    CompositionRequest,
-    HostExtensions,
-    construct_agent,
-    prepare_composition,
-)
 from kolega_code.session.runtime import (
     SessionRuntime,
     deserialize_permission_request,
@@ -104,10 +80,8 @@ from kolega_code.browser_extension.installer import (
     uninstall_native_host,
 )
 from kolega_code.utils.images import encode_image_file
-from kolega_code.worktrees import WorktreeError, create_worktree, resolve_worktree
 
 from . import messages
-from .browser_backend import build_browser_manager
 from .diagnostics import write_crash_log
 from .config import (
     CONTEXT_USAGE_REMINDER_MODES,
@@ -158,18 +132,75 @@ from .skills import (
     activated_skill_names,
     discover_skills,
 )
-from .updater import (
-    PACKAGE_NAME,
-    check_for_update,
-    count_other_live_sessions,
-    current_version,
-    other_live_sessions_note,
-    run_self_update,
-    update_status_message,
-)
 
 if TYPE_CHECKING:
+    from kolega_code.agent import CoderAgent
+    from kolega_code.agent.custom_agents import CustomAgentCatalog
+    from kolega_code.agent.goal import GoalVerdict
+    from kolega_code.llm.ledger import UsageLedger
+    from kolega_code.session.goal import GoalPresentation
+
+    from .ask_output import SemanticStdoutPrinter
+    from .peer_messaging import HeadlessPeerInbox
+    from .session_usage import SessionUsageSink
     from .tui.state import TuiExitAction
+
+_LAZY_IMPORTS: dict[str, str] = {
+    "CoderAgent": "kolega_code.agent",
+    "CustomAgentCatalog": "kolega_code.agent.custom_agents",
+    "discover_custom_agents": "kolega_code.agent.custom_agents",
+    "GoalVerdict": "kolega_code.agent.goal",
+    "dump_prompt_overrides": "kolega_code.agent.prompt_dump",
+    "format_prompt_dump_result": "kolega_code.agent.prompt_dump",
+    "format_prompt_list_result": "kolega_code.agent.prompt_dump",
+    "format_prompt_validation_result": "kolega_code.agent.prompt_dump",
+    "list_prompt_overrides": "kolega_code.agent.prompt_dump",
+    "validate_prompt_overrides": "kolega_code.agent.prompt_dump",
+    "PACKAGE_NAME": "kolega_code.cli.updater",
+    "check_for_update": "kolega_code.cli.updater",
+    "count_other_live_sessions": "kolega_code.cli.updater",
+    "current_version": "kolega_code.cli.updater",
+    "other_live_sessions_note": "kolega_code.cli.updater",
+    "run_self_update": "kolega_code.cli.updater",
+    "update_status_message": "kolega_code.cli.updater",
+    "HookDispatcher": "kolega_code.hooks",
+    "HookEvent": "kolega_code.hooks",
+    "load_hook_config": "kolega_code.hooks",
+    "UsageLedger": "kolega_code.llm.ledger",
+    "PricingResolver": "kolega_code.llm.pricing",
+    "usage_cost_summary": "kolega_code.llm.pricing",
+    "build_mcp_tool_extension": "kolega_code.mcp.tools",
+    "CompositionHost": "kolega_code.session.composition",
+    "CompositionRequest": "kolega_code.session.composition",
+    "HostExtensions": "kolega_code.session.composition",
+    "construct_agent": "kolega_code.session.composition",
+    "prepare_composition": "kolega_code.session.composition",
+    "GoalPresentation": "kolega_code.session.goal",
+    "InMemorySessionJournal": "kolega_code.cli.ask_output",
+    "SemanticStdoutPrinter": "kolega_code.cli.ask_output",
+    "build_browser_manager": "kolega_code.cli.browser_backend",
+    "start_headless_peer_inbox": "kolega_code.cli.peer_messaging",
+    "SessionUsageSink": "kolega_code.cli.session_usage",
+    "WorktreeError": "kolega_code.worktrees",
+    "create_worktree": "kolega_code.worktrees",
+    "resolve_worktree": "kolega_code.worktrees",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _LAZY_IMPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module_name, __name__), name)
+    globals()[name] = value
+    return value
+
+
+def _lazy_export(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
+
 
 SUBCOMMANDS = {
     "ask",
@@ -875,6 +906,9 @@ def _validate_project(project_path: Path) -> Path:
 
 def _select_startup_project(project_path: Path, args: argparse.Namespace) -> Path:
     """Resolve the effective startup checkout before project-scoped services are built."""
+    WorktreeError = _lazy_export("WorktreeError")
+    create_worktree = _lazy_export("create_worktree")
+    resolve_worktree = _lazy_export("resolve_worktree")
     source_path = _validate_project(project_path)
     try:
         if getattr(args, "worktree", None) is not None:
@@ -998,11 +1032,15 @@ def _resolve_tui_permission_mode(
 
 
 def _run_version() -> int:
+    current_version = _lazy_export("current_version")
     print(f"kolega-code {current_version()}")
     return 0
 
 
 def _run_update() -> int:
+    run_self_update = _lazy_export("run_self_update")
+    other_live_sessions_note = _lazy_export("other_live_sessions_note")
+    count_other_live_sessions = _lazy_export("count_other_live_sessions")
     result = run_self_update()
     if result.error:
         _print_styled(result.error, style="error", stderr=True)
@@ -1438,6 +1476,7 @@ def _resolve_restart_command(
     *,
     prefer_installed_cli: bool,
 ) -> tuple[str, list[str]] | None:
+    PACKAGE_NAME = _lazy_export("PACKAGE_NAME")
     if launch_executable is not None and launch_executable.is_file() and os.access(launch_executable, os.X_OK):
         exe = str(launch_executable)
         return exe, [exe, *restart_args]
@@ -1467,6 +1506,9 @@ def _execute_tui_exit_action(
     launch_executable: Path | None,
     state_root: Path,
 ) -> int:
+    run_self_update = _lazy_export("run_self_update")
+    other_live_sessions_note = _lazy_export("other_live_sessions_note")
+    count_other_live_sessions = _lazy_export("count_other_live_sessions")
     if action.kind == "update_and_restart":
         print(messages.UPDATE_STARTED)
         result = run_self_update()
@@ -1934,6 +1976,7 @@ def _emit_loop_finished(state: LoopState, recorder: SessionRecorder, json_mode: 
 
 
 def _print_ask_cost_summary(baseline: dict[str, Any] | None, ledger: UsageLedger, *, json_mode: bool) -> None:
+    usage_cost_summary = _lazy_export("usage_cost_summary")
     if json_mode:
         return
     try:
@@ -2079,18 +2122,21 @@ def _prepare_ask_journal(
     settings_store: SettingsStore,
     project_path: Path,
 ) -> tuple[SessionRecord, SessionJournal, SessionRecorder]:
+    in_memory_journal = _lazy_export("InMemorySessionJournal")
+    semantic_printer = _lazy_export("SemanticStdoutPrinter")
     if args.save or args.session:
         recorder = store.recorder(session.session_id)
         session = store.load(session.session_id)
         journal = store.journal(session.session_id)
     else:
-        journal = InMemorySessionJournal(session.session_id)
+        journal = in_memory_journal(session.session_id)
         recorder = None
 
     printer: SemanticStdoutPrinter | None = None
     if args.json:
-        printer = SemanticStdoutPrinter(
-            secret_values=known_secret_values(settings, settings_store, project_path=project_path)
+        printer = cast(
+            "SemanticStdoutPrinter",
+            semantic_printer(secret_values=known_secret_values(settings, settings_store, project_path=project_path)),
         )
         journal.add_listener(printer)
 
@@ -2120,6 +2166,7 @@ def _prepare_ask_journal(
 def _create_ask_goal_presentation(
     journal: SessionJournal, session_id: str, goal: GoalState | None, *, json_mode: bool
 ) -> GoalPresentation | None:
+    GoalPresentation = _lazy_export("GoalPresentation")
     if json_mode:
         return None
     events = FileSessionEventStore(journal)
@@ -2413,6 +2460,20 @@ def _export_ask_atif(
 
 
 async def _run_ask_owned(args: argparse.Namespace, tearing_down: asyncio.Event) -> int:
+    CoderAgent = _lazy_export("CoderAgent")
+    CompositionHost = _lazy_export("CompositionHost")
+    CompositionRequest = _lazy_export("CompositionRequest")
+    HostExtensions = _lazy_export("HostExtensions")
+    HookDispatcher = _lazy_export("HookDispatcher")
+    HookEvent = _lazy_export("HookEvent")
+    PricingResolver = _lazy_export("PricingResolver")
+    SessionUsageSink = _lazy_export("SessionUsageSink")
+    UsageLedger = _lazy_export("UsageLedger")
+    build_browser_manager = _lazy_export("build_browser_manager")
+    construct_agent = _lazy_export("construct_agent")
+    load_hook_config = _lazy_export("load_hook_config")
+    prepare_composition = _lazy_export("prepare_composition")
+    start_headless_peer_inbox = _lazy_export("start_headless_peer_inbox")
     try:
         launch = _prepare_ask_launch(args)
     except _AskUsageError as exc:
@@ -3332,6 +3393,12 @@ def _run_sessions_export_atif(args: argparse.Namespace, store: SessionStore) -> 
 
 
 def _run_prompts(args: argparse.Namespace) -> int:
+    dump_prompt_overrides = _lazy_export("dump_prompt_overrides")
+    format_prompt_dump_result = _lazy_export("format_prompt_dump_result")
+    format_prompt_list_result = _lazy_export("format_prompt_list_result")
+    format_prompt_validation_result = _lazy_export("format_prompt_validation_result")
+    list_prompt_overrides = _lazy_export("list_prompt_overrides")
+    validate_prompt_overrides = _lazy_export("validate_prompt_overrides")
     project_path = _validate_project(args.project)
     if args.prompts_command == "dump":
         result = dump_prompt_overrides(
@@ -3353,6 +3420,7 @@ def _run_prompts(args: argparse.Namespace) -> int:
 
 
 def _run_agents(args: argparse.Namespace) -> int:
+    discover_custom_agents = _lazy_export("discover_custom_agents")
     project_path = _validate_project(args.project)
     state_dir = _settings_store_from_args(args).root
     catalog = discover_custom_agents(project_path, state_dir)
@@ -3397,6 +3465,8 @@ def _run_models(args: argparse.Namespace) -> int:
 
 
 def _run_doctor(args: argparse.Namespace) -> int:
+    update_status_message = _lazy_export("update_status_message")
+    check_for_update = _lazy_export("check_for_update")
     from . import theme
     from .theme import Glyph
 

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Optional
-
-from kolega_code.agent.tools import ToolExtension
+from typing import TYPE_CHECKING, Any, Optional
 
 from .config import LoadedMCPConfig, load_mcp_config
 from .service import MCPService, exposed_tool_names
+
+if TYPE_CHECKING:
+    from kolega_code.agent.tools import ToolExtension
 
 
 def build_mcp_tool_extension(
@@ -24,6 +25,8 @@ def build_mcp_tool_extension(
     This never performs network I/O or launches OAuth. It only reads MCP config and
     the local verification cache, so agent construction stays non-interactive.
     """
+    from kolega_code.agent.tools import ToolExtension
+
     config = loaded_config or load_mcp_config(project_path, state_dir, project_trusted=project_trusted)
     service = MCPService(config, state_dir=state_dir, project_path=project_path)
     exposed = service.exposed_tools()

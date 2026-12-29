@@ -5,15 +5,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
-from kolega_code.agent import PromptExtension, ToolExtension
+from kolega_code.agent import PromptExtension
 from kolega_code.agent.prompts import build_skill_catalog_prompt
 from kolega_code.agent.tool_definitions import tool_description_asset
 from kolega_code.agent.prompt_provider import AgentMode
 from kolega_code.llm.models import Message
 from kolega_code.llm.specs import get_model_specs
 from kolega_code.tools import ToolError
+
+if TYPE_CHECKING:
+    from kolega_code.agent.tools import ToolExtension
 
 
 PROJECT_SKILLS_DIR = Path(".agents") / "skills"
@@ -450,6 +453,8 @@ def build_skill_tool_extension(
     catalog: SkillCatalog,
     history_provider: Callable[[], Iterable[Message]],
 ) -> Optional[ToolExtension]:
+    from kolega_code.agent.tools import ToolExtension
+
     if not catalog.has_skills():
         return None
 
