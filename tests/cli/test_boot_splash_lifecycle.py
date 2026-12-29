@@ -63,12 +63,16 @@ async def test_splash_is_painted_before_agent_initialization(tmp_path: Path, mon
         assert splash.size == app.screen.size
         assert app.query_one("#composer", ChatComposer).disabled
         assert app.agent is None
-        # Hidden controls must not launch a competing generation.
+        # Hidden controls must not launch a competing generation or receive input.
+        assert await pilot.click("#composer") is False
+        assert not app.query_one("#composer", ChatComposer).has_focus
+        body = app._startup_body
+        assert body is not None and not body.allow_focus_children()
+        assert all(body not in widget.ancestors_with_self for widget in app.screen.focus_chain)
         await pilot.press("tab", "enter", "shift+tab", "ctrl+p")
         app.action_open_settings()
         assert app._settings_screen is None
         assert len(app.screen_stack) == 1
-        assert app._startup_body is not None and app._startup_body.disabled
         release.set()
         await asyncio.wait_for(app._startup_complete.wait(), 6)
         await pilot.pause()
@@ -76,7 +80,9 @@ async def test_splash_is_painted_before_agent_initialization(tmp_path: Path, mon
         assert splash._timer is None
         assert app.agent is not None
         assert not app.query_one("#composer", ChatComposer).disabled
-        assert not app._startup_body.disabled
+        startup_body = app._startup_body
+        assert startup_body is not None and startup_body.allow_focus_children()
+        assert startup_body in app.query_one("#composer", ChatComposer).ancestors_with_self
 
 
 @pytest.mark.asyncio

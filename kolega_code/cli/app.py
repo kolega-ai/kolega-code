@@ -511,8 +511,9 @@ class KolegaCodeApp(
         return (*super().get_line_filters(), self._terminal_control_filter)
 
     def compose(self) -> ComposeResult:
-        with Horizontal(id="body", disabled=True) as body:
+        with Horizontal(id="body") as body:
             self._startup_body = body
+            body.can_focus_children = False
             with Vertical(id="conversation_panel"):
                 self._refresh_metadata()
                 yield self._metadata_strip
@@ -823,7 +824,7 @@ class KolegaCodeApp(
         self._boot_splash.stop_animation()
         self._boot_splash.display = False
         if self._startup_body is not None:
-            self._startup_body.disabled = False
+            self._startup_body.can_focus_children = True
 
     async def _initialize_startup(self) -> None:
         self._set_startup_stage("Preparing workspace…")
