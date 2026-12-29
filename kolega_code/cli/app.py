@@ -505,6 +505,7 @@ class KolegaCodeApp(
         self._log_flush_timer: Optional[Timer] = None
         self._flush_pacer = tui_pacing.FlushPacer()
         self._metadata_strip = MetadataStrip(classes="meta", id="session_meta")
+        self._context_footer = ContextFooter()
 
     def get_line_filters(self) -> Sequence[LineFilter]:
         """Apply the terminal-control boundary after Textual's style filters."""
@@ -604,7 +605,7 @@ class KolegaCodeApp(
                                     classes="quiet",
                                 )
                                 yield Static("", id="settings_summary_status")
-        yield ContextFooter()
+        yield self._context_footer
         yield self._boot_splash
 
     def _diagnostics_header(self) -> dict:
@@ -1714,9 +1715,8 @@ class KolegaCodeApp(
         self._refresh_shortcut_context()
 
     def _refresh_shortcut_context(self) -> None:
-        if self.screen_stack:
-            for footer in self.screen_stack[0].query(ContextFooter):
-                footer.refresh_context()
+        if self.screen_stack and self._context_footer.is_attached:
+            self._context_footer.refresh_context()
 
     def action_shortcut_help(self) -> None:
         if isinstance(self.screen, ShortcutHelpScreen):

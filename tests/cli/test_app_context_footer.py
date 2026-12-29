@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from pathlib import Path
 
 import pytest
 
@@ -23,6 +24,24 @@ async def wait_for(pilot, predicate) -> None:
 
 def descriptions(app) -> list[str]:
     return [hint.description for hint in app.query_one(ContextFooter).context_shortcuts()]
+
+
+@pytest.mark.asyncio
+async def test_shortcut_refresh_uses_the_mounted_footer_without_querying_the_screen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _build_mention_test_app(tmp_path, monkeypatch)
+    async with app.run_test(size=(120, 40)):
+        footer = app.query_one(ContextFooter)
+        refreshed: list[bool] = []
+        monkeypatch.setattr(footer, "refresh_context", lambda: refreshed.append(True))
+
+        def fail_query(*args: object, **kwargs: object) -> None:
+            raise AssertionError("shortcut refresh must not query the screen")
+
+        monkeypatch.setattr(app.screen_stack[0], "query", fail_query)
+        app._refresh_shortcut_context()
+        assert refreshed == [True]
 
 
 @pytest.mark.asyncio
