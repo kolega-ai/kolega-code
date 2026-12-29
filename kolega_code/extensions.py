@@ -21,10 +21,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from .agent.prompt_provider import AgentMode, PromptExtension
-from .agent.tools import ToolExtension
 
 if TYPE_CHECKING:
     from .agent.baseagent import BaseAgent
+    from .agent.tools import ToolExtension
     from .config import AgentConfig
 
 
@@ -114,6 +114,8 @@ def create_extension_bundle(selection: ExtensionSelection, host: KolegaExtension
     Returns a normalized copy: the contributed lists are copied so later
     mutation by the extension cannot alter the installed inventory.
     """
+    from .agent.tools import ToolExtension
+
     try:
         bundle = selection.factory(host, selection.config_path)
     except KolegaExtensionLoadError:

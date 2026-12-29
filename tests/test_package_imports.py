@@ -147,6 +147,78 @@ assert file_index.WorkspaceFileIndex and skills.discover_skills and workspace_sc
 """
 
 
+#: The package root re-exports the agent stack, but resolving those names is
+#: deferred to first access. Importing the package or the CLI entrypoint must not
+#: build the base agent, its concrete subclasses or the session composition tree.
+_AGENT_STACK_CHECK = """
+import sys
+import kolega_code
+import kolega_code.cli.main as cli_main
+
+heavy = [
+    name
+    for name in (
+        "kolega_code.agent.baseagent",
+        "kolega_code.agent.coder",
+        "kolega_code.agent.custom_agents",
+        "kolega_code.agent.tools",
+        "kolega_code.agent.prompt_dump",
+        "kolega_code.cli.updater",
+        "kolega_code.session.composition",
+    )
+    if name in sys.modules
+]
+assert not heavy, f"import kolega_code.cli.main eagerly loaded: {heavy}"
+
+assert cli_main.CoderAgent.__name__ == "CoderAgent"
+assert "kolega_code.agent.baseagent" in sys.modules
+assert "kolega_code.agent.tools" in sys.modules
+assert cli_main.current_version() == kolega_code.__version__
+assert "kolega_code.cli.updater" in sys.modules
+"""
+
+#: Lazy re-exports stay part of the supported public API: direct imports,
+#: attribute access, ``__all__`` and ``dir()`` all resolve the real objects.
+_LAZY_PACKAGE_EXPORTS_CHECK = """
+import sys
+import kolega_code
+
+assert "kolega_code.agent.baseagent" not in sys.modules
+assert "CoderAgent" in dir(kolega_code)
+assert "CoderAgent" in kolega_code.__all__
+assert "ToolExtension" in kolega_code.__all__
+
+from kolega_code import AgentConfig, CoderAgent, Message, skill_extensions
+from kolega_code.agent import BaseAgent, PromptExtension, ToolExtension
+
+assert CoderAgent is sys.modules["kolega_code.agent.coder"].CoderAgent
+assert BaseAgent is sys.modules["kolega_code.agent.baseagent"].BaseAgent
+assert AgentConfig is kolega_code.config.AgentConfig
+assert Message is sys.modules["kolega_code.llm.models"].Message
+assert ToolExtension is kolega_code.agent.ToolExtension
+assert PromptExtension.__name__ == "PromptExtension"
+assert skill_extensions.__name__ == "skill_extensions"
+
+from kolega_code.services import lsp as lsp_package
+assert "kolega_code.services.lsp.manager" not in sys.modules
+assert lsp_package.LspConfig is sys.modules["kolega_code.services.lsp.config"].LspConfig
+assert lsp_package.LspManager.__name__ == "LspManager"
+
+from kolega_code.browser_extension import FramingError
+assert FramingError is sys.modules["kolega_code.browser_extension.framing"].FramingError
+
+from kolega_code.mcp import MCPService
+assert MCPService is sys.modules["kolega_code.mcp.service"].MCPService
+
+try:
+    kolega_code.MissingPublicName
+except AttributeError as exc:
+    assert "MissingPublicName" in str(exc)
+else:
+    raise AssertionError("unknown attribute must raise AttributeError")
+"""
+
+
 def test_importing_the_package_does_not_load_the_native_tinker_stack() -> None:
     result = subprocess.run(
         [sys.executable, "-c", _CHECK],
@@ -279,6 +351,33 @@ def test_cli_start_does_not_load_tool_backends() -> None:
     """
     result = subprocess.run(
         [sys.executable, "-c", _TOOL_BACKEND_CHECK],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_cli_start_does_not_load_the_agent_stack() -> None:
+    """The package root exports the agent stack lazily, so a CLI start that only
+    parses arguments or lists sessions does not build the base agent.
+
+    The entrypoint still resolves ``CoderAgent`` for ``ask``, including callers
+    that patch it on the module before invoking ``main``.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", _AGENT_STACK_CHECK],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_lazy_package_exports_resolve_the_public_api() -> None:
+    """Every supported root re-export still resolves to the same object."""
+    result = subprocess.run(
+        [sys.executable, "-c", _LAZY_PACKAGE_EXPORTS_CHECK],
         capture_output=True,
         text=True,
         timeout=120,
