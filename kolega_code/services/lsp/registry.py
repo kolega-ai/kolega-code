@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shutil
+from functools import cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -67,26 +68,8 @@ class LspRegistry:
     # -- loading -----------------------------------------------------------
 
     def _load_presets(self) -> None:
-        """Load the bundled ``registry.yaml``."""
-        import yaml
-
-        try:
-            raw = _PRESETS_PATH.read_text(encoding="utf-8")
-            data = yaml.safe_load(raw)
-        except Exception:
-            logger.exception("Failed to load LSP presets from %s", _PRESETS_PATH)
-            return
-
-        if not isinstance(data, dict):
-            return
-
-        for lang_id, raw_spec in data.items():
-            try:
-                spec = _parse_language_spec(lang_id, raw_spec)
-                if spec:
-                    self._languages[lang_id] = spec
-            except Exception:
-                logger.exception("Failed to parse LSP preset for '%s'", lang_id)
+        """Load the bundled ``registry.yaml`` through the process cache."""
+        self._languages = {lang_id: _clone_language_spec(spec) for lang_id, spec in _bundled_presets()}
 
     def _apply_user_config(self, config: LspConfig) -> None:
         """Merge ``LspConfig`` overrides: preferences, custom servers, disabled languages."""
@@ -202,6 +185,59 @@ class LspRegistry:
             if cmds:
                 return cmds
         return []
+
+
+@cache
+def _bundled_presets() -> tuple[tuple[str, LanguageSpec], ...]:
+    """Parse the bundled preset registry once per process.
+
+    Every agent construction creates an ``LspManager``, and ``yaml.safe_load``
+    costs ~28 ms on this file. The cached specs are templates: each registry
+    clones them before applying user configuration.
+    """
+    import yaml
+
+    try:
+        data = yaml.safe_load(_PRESETS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        logger.exception("Failed to load LSP presets from %s", _PRESETS_PATH)
+        return ()
+
+    if not isinstance(data, dict):
+        return ()
+
+    presets: list[tuple[str, LanguageSpec]] = []
+    for lang_id, raw_spec in data.items():
+        try:
+            spec = _parse_language_spec(lang_id, raw_spec)
+            if spec:
+                presets.append((lang_id, spec))
+        except Exception:
+            logger.exception("Failed to parse LSP preset for '%s'", lang_id)
+    return tuple(presets)
+
+
+def _clone_language_spec(spec: LanguageSpec) -> LanguageSpec:
+    """Return a registry-private copy so overrides cannot mutate cached presets."""
+    servers = [
+        LanguageServerSpec(
+            name=server.name,
+            bin=server.bin,
+            args=list(server.args),
+            install_commands={platform: list(commands) for platform, commands in server.install_commands.items()},
+            env=dict(server.env),
+        )
+        for server in spec.language_servers
+    ]
+    return LanguageSpec(
+        id=spec.id,
+        display_name=spec.display_name,
+        config_files=list(spec.config_files),
+        extensions=list(spec.extensions),
+        filename_map=dict(spec.filename_map),
+        language_servers=servers,
+        family=spec.family,
+    )
 
 
 # ---------------------------------------------------------------------------
