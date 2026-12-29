@@ -311,8 +311,6 @@ class LoadedMCPConfig:
 
     servers: dict[str, MCPServerConfig] = field(default_factory=dict)
     diagnostics: list[str] = field(default_factory=list)
-    global_path: Optional[Path] = None
-    project_path: Optional[Path] = None
     project_config_path: Optional[Path] = None
     project_trusted: bool = False
     project_config_present: bool = False
@@ -553,8 +551,6 @@ def load_mcp_config(
     return LoadedMCPConfig(
         servers=merged,
         diagnostics=diagnostics,
-        global_path=global_path,
-        project_path=resolved_project,
         project_config_path=legacy_path,
         project_trusted=project_trusted,
         project_config_present=bool(present),
