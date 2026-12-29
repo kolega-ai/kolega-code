@@ -42,7 +42,11 @@ fi
 
 echo "Running tests with ${NUM_CPUS} parallel workers"
 
-PYTEST_BASE_ARGS=(-ra --durations=50 --import-mode=importlib -n "$NUM_CPUS")
+# The default load scheduler hands each worker a large contiguous chunk of the
+# test list; on the suite's uneven durations one worker can finish early while
+# the other still owns a long tail. Work stealing lets an idle worker take
+# queued tests from a busy one. An explicit --dist later on the command line wins.
+PYTEST_BASE_ARGS=(-ra --durations=50 --import-mode=importlib -n "$NUM_CPUS" --dist=worksteal)
 
 if [ "$RUN_COVERAGE" = true ]; then
   # coverage.py's sysmon core (Python 3.12+) records the same lines as the C
