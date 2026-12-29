@@ -4,7 +4,7 @@ contourpy==1.4.0
     # via matplotlib
 cycler==0.12.1
     # via matplotlib
-fonttools==4.68.0
+fonttools==4.69.1
     # via matplotlib
 kiwisolver==1.5.1
     # via matplotlib
@@ -16,7 +16,7 @@ numpy==2.5.5
     #   contourpy
     #   matplotlib
     #   pandas
-packaging==26.3
+packaging==26.4
     # via matplotlib
 pandas==2.3.3
     # via -r kolega_code/agent/eval/bundle-requirements.in
