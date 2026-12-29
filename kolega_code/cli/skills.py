@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
@@ -656,11 +657,15 @@ def _load_skill(skill_file: Path, scope: str) -> tuple[Optional[SkillRecord], li
 
 
 def _parse_skill_file(skill_file: Path) -> tuple[dict, str]:
+    return _parse_skill_text(skill_file.read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=256)
+def _parse_skill_text(text: str) -> tuple[dict, str]:
     # PyYAML is only needed to parse frontmatter; importing it here keeps its
     # ~20 ms of parser setup off CLI starts that never discover a skill.
     import yaml
 
-    text = skill_file.read_text(encoding="utf-8")
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         raise ValueError("missing YAML frontmatter")
