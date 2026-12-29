@@ -41,6 +41,7 @@ from kolega_code.gateway.adapters.base import (
     ReplyContext,
 )
 from kolega_code.gateway.adapters.telegram.formatting import telegram_html
+from kolega_code.gateway.adapters.telegram.validation import validate_bot_token
 
 logger = logging.getLogger(__name__)
 
@@ -55,29 +56,10 @@ OVERSIZE_REPLY = "📎 That file is larger than the 20 MB download limit."
 #: retries transient network errors internally).
 _RECONNECT_BACKOFF_INITIAL_SECONDS = 5.0
 _RECONNECT_BACKOFF_MAX_SECONDS = 60.0
-#: BotFather issues tokens as "<bot-id>:<secret>" (digits, colon, 35 chars of
-#: base64url-ish alphabet). Accept a generous window so future token shapes
-#: don't break, but catch obviously wrong values (userbot session strings,
-#: pasted commands) before the first poll.
-_BOT_TOKEN_RE = re.compile(r"^\d{1,15}:[A-Za-z0-9_-]{20,64}$")
 #: Cap on remembered button prompts; the oldest unanswered prompt is evicted.
 _MAX_PENDING_BUTTONS = 64
 #: Telegram caps callback_data at 64 bytes; labels are truncated the same way.
 _MAX_BUTTON_LABEL_CHARS = 64
-
-
-def validate_bot_token(token: str) -> str:
-    """Return the token if it looks like a BotFather bot token, else raise.
-
-    The gateway only talks to bots created with @BotFather on the official
-    Bot API — never to user accounts.
-    """
-    if not _BOT_TOKEN_RE.match(token):
-        raise ValueError(
-            "This does not look like a BotFather bot token (expected <bot-id>:<secret>). "
-            "Create a bot with @BotFather and save its token with `kolega-code gateway telegram setup`."
-        )
-    return token
 
 
 def encode_callback(token: str, index: int) -> str:

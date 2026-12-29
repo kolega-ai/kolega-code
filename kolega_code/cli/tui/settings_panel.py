@@ -2665,7 +2665,7 @@ class SettingsPanelMixin(tui_app_base.KolegaAppBase):
         except NoMatches:
             typed_token = ""
         if typed_token:
-            from kolega_code.gateway.adapters.telegram.adapter import validate_bot_token
+            from kolega_code.gateway.adapters.telegram.validation import validate_bot_token
 
             try:
                 validate_bot_token(typed_token)
