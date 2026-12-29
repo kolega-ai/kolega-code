@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import gc
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -16,7 +15,7 @@ from kolega_code.llm.models import Message, MessageHistory, TextBlock
 
 from tests.agent.compaction_helpers import FakeLLM, build_agent
 
-from ._stub_llm_server import StubLLMServer, collect_stranded_clients
+from ._stub_llm_server import StubLLMServer, collect_stranded_clients, collect_until_fixed_point
 
 
 def _agent(tmp_path, llm: Any = None) -> Any:
@@ -159,9 +158,7 @@ def test_agent_cleaned_up_on_its_own_loop_leaves_nothing_for_the_next_loop(tmp_p
         reported: list[dict[str, Any]] = []
         asyncio.get_running_loop().set_exception_handler(lambda _loop, context: reported.append(context))
         holder.pop("agent")
-        for _ in range(5):
-            gc.collect()
-            await asyncio.sleep(0)
+        await collect_until_fixed_point(5)
         return reported
 
     holder: dict[str, Any] = {"agent": asyncio.run(job_one())}
