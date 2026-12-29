@@ -5,6 +5,10 @@ on:
     branches: [main]
   push:
     branches: [main]
+    # Coverage-badge commits change only an SVG; scheduled and code pushes
+    # still run CodeQL. PRs keep the workflow so the required CodeQL check exists.
+    paths-ignore:
+      - docs/src/assets/coverage.svg
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:

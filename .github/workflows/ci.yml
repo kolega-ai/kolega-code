@@ -6,6 +6,10 @@ on:
     types: [opened, synchronize, reopened]
   push:
     branches: [main]
+    # The coverage-badge PR only changes this SVG, and CI already skips every
+    # test/audit step for it; skip the push run (and its five runner boots) too.
+    paths-ignore:
+      - docs/src/assets/coverage.svg
   workflow_dispatch:
 
 permissions:
@@ -214,31 +218,27 @@ jobs:
   dependency-audit:
     name: Dependency audit
     needs: changes
+    # Job-level skip reports a skipped check run without booting a runner; the
+    # 4-leg test matrix keeps its step-level skip because a skipped matrix job
+    # would not create the required "Python 3.11"/"Python 3.12" check runs.
+    if: needs.changes.outputs.coverage-badge-only != 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Skip coverage-badge-only change
-        if: needs.changes.outputs.coverage-badge-only == 'true'
-        run: echo "Skipping dependency audit for coverage badge-only change."
-
       - name: Checkout
-        if: needs.changes.outputs.coverage-badge-only != 'true'
         uses: actions/checkout@v5
 
       - name: Setup Python
-        if: needs.changes.outputs.coverage-badge-only != 'true'
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
       - name: Setup uv
-        if: needs.changes.outputs.coverage-badge-only != 'true'
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
       - name: Verify and audit eval bundle
-        if: needs.changes.outputs.coverage-badge-only != 'true'
         run: |
           cp kolega_code/agent/eval/bundle-requirements.txt /tmp/eval-bundle-requirements.txt
           uv pip compile \
@@ -264,7 +264,6 @@ jobs:
             --progress-spinner off
 
       - name: Smoke-test the CPython 3.14 eval bundle
-        if: needs.changes.outputs.coverage-badge-only != 'true'
         run: |
           uv venv /tmp/kolega-eval-314 --python 3.14
           uv pip install \
@@ -282,7 +281,6 @@ jobs:
           PY
 
       - name: Audit locked dependencies
-        if: needs.changes.outputs.coverage-badge-only != 'true'
         run: |
           set +e
           # Accepted advisories: cryptography 48.0.1 on the Intel-mac fork only
@@ -336,9 +334,7 @@ jobs:
           ' /tmp/uv-audit.json
 
       - name: Install dependencies
-        if: needs.changes.outputs.coverage-badge-only != 'true'
         run: uv sync --extra dev --frozen
 
       - name: Run pre-commit hooks
-        if: needs.changes.outputs.coverage-badge-only != 'true'
         run: uv run pre-commit run --all-files --show-diff-on-failure
