@@ -35,7 +35,7 @@ from kolega_code.hooks import (
     HookOutcome,
     LifecycleEvent,
 )
-from kolega_code.llm.client import aclose_client
+from kolega_code.llm.client import LLMClient, aclose_client
 from kolega_code.llm.exceptions import (
     LLMConnectionError,
     LLMContextWindowExceededError,
@@ -664,7 +664,7 @@ class BaseAgent(LogMixin):
         self.web_search_mode = getattr(self.config, "web_search_mode", "auto") or "auto"
         self._apply_web_search_state()
 
-        self.llm = context.create_llm_client(agent_name=self.agent_name)
+        self._llm: Optional[LLMClient] = None
 
         # Tool collection must be initialized by subclass with appropriate configuration
         # (e.g., read_only, browser_only, custom tool_config, etc.)
@@ -704,6 +704,20 @@ class BaseAgent(LogMixin):
         # this turn from one that still needs an idle continuation.
         self.background_needs_turn: bool = False
         self.tool_extensions = [extension.for_agent(self) for extension in self.tool_extensions]
+
+    @property
+    def llm(self) -> LLMClient:
+        if self._llm is None:
+            self._llm = self.context.create_llm_client(agent_name=self.agent_name)
+        return self._llm
+
+    @llm.setter
+    def llm(self, value: Any) -> None:
+        self._llm = value
+
+    @llm.deleter
+    def llm(self) -> None:
+        self._llm = None
 
     # ------------------------------------------------------------------
     # Conversation delegation
@@ -3794,7 +3808,7 @@ class BaseAgent(LogMixin):
         A failed close is logged, never raised: it must not mask the failure that
         led to cleanup.
         """
-        close_task = asyncio.ensure_future(aclose_client(getattr(self, "llm", None)))
+        close_task = asyncio.ensure_future(aclose_client(getattr(self, "_llm", None)))
         _retain_stream_cleanup(close_task)
         cancelled = False
         deadline = time.monotonic() + _LLM_CLIENT_CLOSE_TIMEOUT

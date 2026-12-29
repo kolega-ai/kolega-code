@@ -2,6 +2,7 @@
 
 import os
 import uuid
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -190,7 +191,7 @@ async def test_user_prompt_submit_block_ends_turn_without_llm_call(tmp_path, age
     assert chunks[0]["content"] == "prompt rejected"
     assert chunks[0]["complete"] is True
     assert list(agent.history) == [agent.session_context_message]
-    agent.llm.stream.assert_not_called()
+    cast(Any, agent.llm).stream.assert_not_called()
 
 
 # --- Stop keep-working ------------------------------------------------------- #
