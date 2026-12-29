@@ -391,13 +391,39 @@ def test_explicit_feed_units_are_required_and_complete_perplexity_rows_survive()
 
 
 def test_native_tinker_rates_retirements_promotions_and_wildcard_remain_distinct() -> None:
-    native = PRICING[("tinker", "thinkingmachines/Inkling")]
+    native = tinker_catalog.catalog_entries(
+        [
+            {
+                "tinker_id": "thinkingmachines/Inkling",
+                "type": "Hybrid + Vision",
+                "context": "64K",
+                "prefill": "$1.87",
+                "cached_prefill": "$0.374",
+                "sample": "$4.68",
+            }
+        ]
+    )[0][1]["pricing"]
     serverless = PRICING[("thinking_machines", "thinkingmachines/Inkling")]
     assert native["rates"]["input"] == "1.87"
     assert "regular_rates" not in native
     assert serverless["rates"]["input"] == "1.00"
     assert serverless["status"] == "priced"
-    promoted = PRICING[("tinker", "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16")]
+    promoted = tinker_catalog.catalog_entries(
+        [
+            {
+                "tinker_id": "vendor/Promoted-Model",
+                "type": "Hybrid",
+                "context": "64K",
+                "prefill": "$0.57",
+                "cached_prefill": "$0.114",
+                "sample": "$1.44",
+                "original_prefill": "$1.14",
+                "original_cached_prefill": "$0.228",
+                "original_sample": "$2.88",
+                "note": "Limited-time 50% discount",
+            }
+        ]
+    )[0][1]["pricing"]
     assert promoted["regular_rates"]["input"] == "1.14"
     assert promoted["promotion"]["description"] == "Limited-time 50% discount"
     wildcard = PRICING[("tinker", "tinker://*")]
