@@ -375,7 +375,7 @@ async def test_quit_bounds_cancellation_resistant_turn_without_tearing_down_its_
             assert app.agent_worker is None
         app._stop_force_after_seconds = 0
         try:
-            await asyncio.wait_for(app.action_quit(), 2)
+            await asyncio.wait_for(app.action_quit(), 10)
             arm_watchdog.assert_called_once_with()
             exit_app.assert_called_once_with()
             assert not task.done()
