@@ -24,7 +24,7 @@ pillow==13.0.0
     # via
     #   -r kolega_code/agent/eval/bundle-requirements.in
     #   matplotlib
-pyparsing==3.3.3
+pyparsing==3.3.4
     # via matplotlib
 python-dateutil==4.0.0
     # via
